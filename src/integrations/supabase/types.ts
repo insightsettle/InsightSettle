@@ -2107,6 +2107,104 @@ export type Database = {
         }
         Relationships: []
       }
+      provider_payments: {
+        Row: {
+          amount_minor: number | null
+          created_at: string
+          currency: string | null
+          deal_id: string | null
+          environment: string
+          fx_quote_id: string | null
+          id: string
+          milestone_id: string | null
+          provider: string
+          provider_payment_id: string
+          provider_status: string | null
+          reason: string | null
+          response: NonNullable<Json>
+          source: string | null
+          status: string
+          transaction_id: string | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount_minor?: number | null
+          created_at?: string
+          currency?: string | null
+          deal_id?: string | null
+          environment?: string
+          fx_quote_id?: string | null
+          id?: string
+          milestone_id?: string | null
+          provider: string
+          provider_payment_id: string
+          provider_status?: string | null
+          reason?: string | null
+          response?: NonNullable<Json>
+          source?: string | null
+          status: string
+          transaction_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          amount_minor?: number | null
+          created_at?: string
+          currency?: string | null
+          deal_id?: string | null
+          environment?: string
+          fx_quote_id?: string | null
+          id?: string
+          milestone_id?: string | null
+          provider?: string
+          provider_payment_id?: string
+          provider_status?: string | null
+          reason?: string | null
+          response?: NonNullable<Json>
+          source?: string | null
+          status?: string
+          transaction_id?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      provider_webhook_events: {
+        Row: {
+          environment: string
+          event_id: string
+          event_type: string
+          id: string
+          outcome: string
+          payload: NonNullable<Json>
+          provider: string
+          provider_payment_id: string | null
+          received_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          environment?: string
+          event_id: string
+          event_type: string
+          id?: string
+          outcome?: string
+          payload?: NonNullable<Json>
+          provider: string
+          provider_payment_id?: string | null
+          received_at?: string
+        }
+        Update: {
+          environment?: string
+          event_id?: string
+          event_type?: string
+          id?: string
+          outcome?: string
+          payload?: NonNullable<Json>
+          provider?: string
+          provider_payment_id?: string | null
+          received_at?: string
+        }
+        Relationships: []
+      }
       risk_flags: {
         Row: {
           created_at: string

@@ -9,6 +9,10 @@ export interface AdapterDefinition {
   /** Known base URLs from official documentation; empty until documentation is received. */
   baseUrls: { sandbox: string[]; production: string[] };
   capabilities: Partial<Record<Capability, 'simulated' | 'unverified' | 'unavailable' | 'pending_approval'>>;
+  /** Shown instead of credential inputs when the keys live in project secrets. */
+  secretsNote?: readonly [en: string, ar: string];
+  /** true once the adapter verifies and handles sandbox webhooks. */
+  webhookReady?: boolean;
   testConnection(credentials: Record<string, string>, environment: 'sandbox' | 'production'): Promise<ConnectionResult>;
 }
 export class AdapterNotImplementedError extends Error {

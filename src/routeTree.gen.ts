@@ -74,6 +74,7 @@ import { Route as AuthenticatedPayDealIdRouteImport } from './routes/_authentica
 import { Route as ApiPublicAdMediaRouteImport } from './routes/api/public/ad-media'
 import { Route as ApiPublicAutoReleaseRouteImport } from './routes/api/public/auto-release'
 import { Route as ApiPublicPartnerWebhooksRouteImport } from './routes/api/public/partner-webhooks'
+import { Route as ApiPublicPaymentReturnRouteImport } from './routes/api/public/payment-return'
 import { Route as ApiV1ActionRouteImport } from './routes/api/v1/$action'
 import { Route as ConsoleDealsIndexRouteImport } from './routes/console.deals.index'
 import { Route as ConsoleDealsDealIdRouteImport } from './routes/console.deals.$dealId'
@@ -426,6 +427,11 @@ const ApiPublicPartnerWebhooksRoute =
     path: '/api/public/partner-webhooks',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiPublicPaymentReturnRoute = ApiPublicPaymentReturnRouteImport.update({
+  id: '/api/public/payment-return',
+  path: '/api/public/payment-return',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1ActionRoute = ApiV1ActionRouteImport.update({
   id: '/api/v1/$action',
   path: '/api/v1/$action',
@@ -613,6 +619,7 @@ export interface FileRoutesByFullPath {
   '/api/public/ad-media': typeof ApiPublicAdMediaRoute
   '/api/public/auto-release': typeof ApiPublicAutoReleaseRoute
   '/api/public/partner-webhooks': typeof ApiPublicPartnerWebhooksRoute
+  '/api/public/payment-return': typeof ApiPublicPaymentReturnRoute
   '/api/v1/$action': typeof ApiV1ActionRoute
   '/console/deals/$dealId': typeof ConsoleDealsDealIdRoute
   '/console/finance/monitoring': typeof ConsoleFinanceMonitoringRoute
@@ -699,6 +706,7 @@ export interface FileRoutesByTo {
   '/api/public/ad-media': typeof ApiPublicAdMediaRoute
   '/api/public/auto-release': typeof ApiPublicAutoReleaseRoute
   '/api/public/partner-webhooks': typeof ApiPublicPartnerWebhooksRoute
+  '/api/public/payment-return': typeof ApiPublicPaymentReturnRoute
   '/api/v1/$action': typeof ApiV1ActionRoute
   '/console/deals/$dealId': typeof ConsoleDealsDealIdRoute
   '/console/finance/monitoring': typeof ConsoleFinanceMonitoringRoute
@@ -788,6 +796,7 @@ export interface FileRoutesById {
   '/api/public/ad-media': typeof ApiPublicAdMediaRoute
   '/api/public/auto-release': typeof ApiPublicAutoReleaseRoute
   '/api/public/partner-webhooks': typeof ApiPublicPartnerWebhooksRoute
+  '/api/public/payment-return': typeof ApiPublicPaymentReturnRoute
   '/api/v1/$action': typeof ApiV1ActionRoute
   '/console/deals/$dealId': typeof ConsoleDealsDealIdRoute
   '/console/finance/monitoring': typeof ConsoleFinanceMonitoringRoute
@@ -878,6 +887,7 @@ export interface FileRouteTypes {
     | '/api/public/ad-media'
     | '/api/public/auto-release'
     | '/api/public/partner-webhooks'
+    | '/api/public/payment-return'
     | '/api/v1/$action'
     | '/console/deals/$dealId'
     | '/console/finance/monitoring'
@@ -964,6 +974,7 @@ export interface FileRouteTypes {
     | '/api/public/ad-media'
     | '/api/public/auto-release'
     | '/api/public/partner-webhooks'
+    | '/api/public/payment-return'
     | '/api/v1/$action'
     | '/console/deals/$dealId'
     | '/console/finance/monitoring'
@@ -1052,6 +1063,7 @@ export interface FileRouteTypes {
     | '/api/public/ad-media'
     | '/api/public/auto-release'
     | '/api/public/partner-webhooks'
+    | '/api/public/payment-return'
     | '/api/v1/$action'
     | '/console/deals/$dealId'
     | '/console/finance/monitoring'
@@ -1109,6 +1121,7 @@ export interface RootRouteChildren {
   ApiPublicAdMediaRoute: typeof ApiPublicAdMediaRoute
   ApiPublicAutoReleaseRoute: typeof ApiPublicAutoReleaseRoute
   ApiPublicPartnerWebhooksRoute: typeof ApiPublicPartnerWebhooksRoute
+  ApiPublicPaymentReturnRoute: typeof ApiPublicPaymentReturnRoute
   ApiV1ActionRoute: typeof ApiV1ActionRoute
   ApiPartnerV1SplatRoute: typeof ApiPartnerV1SplatRoute
   LovableEmailAuthPreviewRoute: typeof LovableEmailAuthPreviewRoute
@@ -1574,6 +1587,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicPartnerWebhooksRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/payment-return': {
+      id: '/api/public/payment-return'
+      path: '/api/public/payment-return'
+      fullPath: '/api/public/payment-return'
+      preLoaderRoute: typeof ApiPublicPaymentReturnRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/$action': {
       id: '/api/v1/$action'
       path: '/api/v1/$action'
@@ -1904,6 +1924,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPublicAdMediaRoute: ApiPublicAdMediaRoute,
   ApiPublicAutoReleaseRoute: ApiPublicAutoReleaseRoute,
   ApiPublicPartnerWebhooksRoute: ApiPublicPartnerWebhooksRoute,
+  ApiPublicPaymentReturnRoute: ApiPublicPaymentReturnRoute,
   ApiV1ActionRoute: ApiV1ActionRoute,
   ApiPartnerV1SplatRoute: ApiPartnerV1SplatRoute,
   LovableEmailAuthPreviewRoute: LovableEmailAuthPreviewRoute,

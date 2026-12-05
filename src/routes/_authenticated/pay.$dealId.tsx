@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { ArrowRight, Building2, Check, CreditCard, Lock, PackageCheck, Printer, RotateCcw, SearchCheck, ShieldCheck, Truck, Wallet, XCircle } from "@/components/icons";
@@ -6,11 +6,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { METHOD_BRANDS, PaymentMarks } from "@/components/checkout/PaymentMarks";
 import { Confetti } from "@/components/motion/Celebrate";
+import { ProviderCardForm, type CardSession } from "@/components/checkout/ProviderCardForm";
 import { AcceptedBadges, SecureFields } from "@/components/checkout/SecureFields";
 import { useMilestones } from "@/components/deal/DealPanels";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { useSessionUser } from "@/hooks/use-session";
+import { getCheckoutSession } from "@/lib/checkout.functions";
 import { getDealByRef } from "@/lib/deals";
 import { getDealPricing, requestFxQuote, PAY_CURRENCIES, type FxQuote } from "@/lib/fx-quotes.functions";
 import { translateText, useLocale } from "@/lib/locale";
@@ -20,8 +22,17 @@ import { startDealFunding, type PaymentResult } from "@/lib/payments.functions";
 
 export const Route = createFileRoute("/_authenticated/pay/$dealId")({
   head: () => ({ meta: [{ title: "Secure payment | Insight" }, { name: "description", content: "Pay into your Insight deal. The amount stays held until delivery is confirmed." }] }),
+  // Set only by Insight's payment-return address after the server verified a card payment.
+  validateSearch: (s: Record<string, unknown>): { result?: ReturnResult; tx?: string; m?: PaymentMethod } => ({
+    ...(RETURN_RESULTS.includes(s["result"] as ReturnResult) ? { result: s["result"] as ReturnResult } : {}),
+    ...(typeof s["tx"] === "string" && /^[0-9a-f-]{36}$/i.test(s["tx"]) ? { tx: s["tx"] } : {}),
+    ...(PAYMENT_METHODS.includes(s["m"] as PaymentMethod) ? { m: s["m"] as PaymentMethod } : {}),
+  }),
   component: CheckoutPage,
 });
+
+const RETURN_RESULTS = ["ok", "failed", "pending", "review"] as const;
+type ReturnResult = (typeof RETURN_RESULTS)[number];
 
 type PayCurrency = (typeof PAY_CURRENCIES)[number];
 const METHOD_ICON: Record<PaymentMethod, typeof CreditCard> = { mada: CreditCard, credit_card: CreditCard, bank_transfer: Building2 };
@@ -37,6 +48,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function CheckoutPage() {
   const { dealId: ref } = Route.useParams();
+  const back = Route.useSearch();
+  const navigate = useNavigate();
   const { text } = useLocale();
   const qc = useQueryClient();
   const { user } = useSessionUser();
@@ -46,6 +59,7 @@ function CheckoutPage() {
   const pricingFn = useServerFn(getDealPricing);
   const quoteFn = useServerFn(requestFxQuote);
   const fundFn = useServerFn(startDealFunding);
+  const sessionFn = useServerFn(getCheckoutSession);
   const [method, setMethod] = useState<PaymentMethod>(DEFAULT_METHOD);
   const [payCurrency, setPayCurrency] = useState<PayCurrency | undefined>(undefined);
   const [quote, setQuote] = useState<FxQuote | null>(null);
@@ -98,12 +112,32 @@ function CheckoutPage() {
     },
     onSuccess: (r: PaymentResult) => { void qc.invalidateQueries({ queryKey: ["deal", ref] }); if (!r.ok) setQuote(null); },
   });
-  const simulated = true; // only the simulated provider is connected today
+  // The server decides whether this quote is paid in the embedded card form (sandbox) or by the simulation.
+  const session = useQuery({
+    queryKey: ["checkout-session", quote?.id],
+    queryFn: () => sessionFn({ data: { dealId: deal!.id, quoteId: quote!.id } }),
+    enabled: !!deal && !!quote && !expired,
+    staleTime: Infinity, retry: false,
+  });
+  const sessionData = session.data;
+  const cardSession = sessionData && sessionData.mode === "card_form" && quote && !expired && !quoteLoading ? (sessionData as CardSession) : null;
+  const cardRoute = session.data?.mode === "card_form";
+  const unavailable = session.data?.mode === "unavailable";
+  const simulated = !cardRoute;
   const money = (n: number, c: string) => formatMoney(n, c);
   const mmss = useMemo(() => `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}`, [secondsLeft]);
 
   if (dealQ.isPending) return <CheckoutSkeleton />;
   if (!deal) return <p data-no-localize>{text("Deal not found.", "الصفقة غير موجودة.")}</p>;
+
+  if (back.result) {
+    const clear = () => void navigate({ to: "/pay/$dealId", params: { dealId: ref }, search: {}, replace: true });
+    if (back.result === "ok" || back.result === "failed")
+      return <ResultScreen dealRef={ref} dealTitle={deal.title} method={back.m ?? method} q={null} onRetry={clear}
+        r={{ ok: back.result === "ok", status: back.result === "ok" ? "succeeded" : "failed", provider: "manual", providerLabel: "", ...(back.tx ? { transactionId: back.tx } : {}),
+          message: back.result === "ok" ? "" : "The card payment was declined. Check the card details or try another card." }} />;
+    return <ReturnNotice kind={back.result} dealRef={ref} />;
+  }
 
   if (pay.data) {
     return <ResultScreen r={pay.data} q={paidQuote.current} dealRef={ref} dealTitle={deal.title} method={method}
@@ -175,7 +209,8 @@ function CheckoutPage() {
             </div>
           </div>
 
-          <SecureFields method={method} simulated={simulated} />
+          {cardRoute ? (cardSession ? <ProviderCardForm session={cardSession} /> : null) : <SecureFields method={method} simulated={simulated} />}
+          {unavailable && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{text("This payment method is temporarily unavailable. Choose another method or contact Insight support.", "طريقة الدفع هذه غير متاحة مؤقتاً. اختر طريقة أخرى أو تواصل مع دعم إنسايت.")}</p>}
 
           {quoteError && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive animate-in fade-in">{quoteError}</p>}
           {pay.isError && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive animate-in fade-in">{(pay.error as Error).message}</p>}
@@ -186,7 +221,8 @@ function CheckoutPage() {
               <span className="text-muted-foreground">{text("Total", "الإجمالي")}</span>
               {quote ? <b className="tabular-nums"><AnimatedMoney value={quote.total} currency={quote.target_currency} /></b> : <span className="checkout-skeleton h-4 w-24" />}
             </div>
-            <Button size="lg" className="group relative h-14 w-full overflow-hidden rounded-2xl text-base shadow-[0_14px_30px_-14px_rgb(19_128_101/0.8)] transition-all enabled:hover:-translate-y-0.5 enabled:active:translate-y-0 enabled:active:scale-[0.99]" disabled={!quote || quoteLoading || expired || pay.isPending} onClick={() => pay.mutate(false)}>
+            {cardRoute && <p className="mb-2 text-center text-sm text-muted-foreground">{text("Enter the card in the form above and press its pay button.", "أدخل البطاقة في النموذج أعلاه واضغط زر الدفع فيه.")}</p>}
+            <Button size="lg" hidden={cardRoute} className="group relative h-14 w-full overflow-hidden rounded-2xl text-base shadow-[0_14px_30px_-14px_rgb(19_128_101/0.8)] transition-all enabled:hover:-translate-y-0.5 enabled:active:translate-y-0 enabled:active:scale-[0.99]" disabled={!quote || quoteLoading || expired || pay.isPending || cardRoute || unavailable || session.isPending} onClick={() => pay.mutate(false)}>
               {quote && !expired && <span className="checkout-sheen pointer-events-none absolute inset-0" />}
               <Lock className="size-4" />
               <span className="relative">{payLabel}</span>
@@ -240,7 +276,7 @@ function CheckoutPage() {
           </CardContent></Card>
           <p className="mt-3 text-center text-[11px] leading-5 text-muted-foreground">{simulated
             ? text("Demo: the payment provider is simulated. At launch, payments are processed by a licensed payment provider and card details never pass through Insight.", "نسخة تجريبية: مزوّد الدفع محاكى. عند الإطلاق تُعالَج المدفوعات عبر مزوّد دفع مرخّص، ولا تمر بيانات البطاقة على إنسايت.")
-            : text("Payments are processed by a licensed payment provider. Card details never pass through Insight.", "تُعالَج المدفوعات عبر مزوّد دفع مرخّص، ولا تمر بيانات البطاقة على إنسايت.")}</p>
+            : text("Test mode: no real money moves. Card details are typed into the payment provider's secure form and never pass through Insight.", "وضع الاختبار: لا تتحرك أموال حقيقية. تُدخل بيانات البطاقة في نموذج آمن لمزوّد الدفع ولا تمر على إنسايت.")}</p>
         </aside>
       </div>
     </div>
@@ -395,6 +431,21 @@ function ResultScreen({ r, q, dealRef, dealTitle, method, onRetry }: { r: Paymen
         <Button asChild size="lg"><Link to="/deals/$dealId" params={{ dealId: dealRef }}>{text("Go to the deal", "اذهب إلى الصفقة")}</Link></Button>
         <Button size="lg" variant="outline" onClick={() => window.print()}><Printer className="size-4" />{text("Print receipt", "اطبع الإيصال")}</Button>
       </div>
+    </div></div>
+  );
+}
+
+/** Shown after returning from the card form when the payment is not yet settled either way. */
+function ReturnNotice({ kind, dealRef }: { kind: "pending" | "review"; dealRef: string }) {
+  const { text } = useLocale();
+  return (
+    <div data-no-localize><div className="mx-auto max-w-lg py-10 text-center">
+      <span className="mx-auto grid size-20 place-items-center rounded-full bg-gold-subtle text-gold-foreground"><SearchCheck className="size-10" /></span>
+      <h1 className="mt-5 text-2xl font-bold">{kind === "pending" ? text("We are confirming your payment", "نؤكّد دفعتك الآن") : text("Your payment needs a review", "دفعتك تحتاج إلى مراجعة")}</h1>
+      <p className="mt-3 leading-7 text-muted-foreground">{kind === "pending"
+        ? text("The payment is not confirmed yet. Open the deal in a minute to see its status. Please do not pay again.", "لم تتأكد الدفعة بعد. افتح الصفقة بعد دقيقة لمعرفة حالتها. يرجى عدم الدفع مرة أخرى.")
+        : text("The payment could not be added to the deal automatically. The Insight team has been told and will review it. Please do not pay again.", "تعذّرت إضافة الدفعة إلى الصفقة تلقائياً. أُبلغ فريق إنسايت وسيراجعها. يرجى عدم الدفع مرة أخرى.")}</p>
+      <Button asChild className="mt-6"><Link to="/deals/$dealId" params={{ dealId: dealRef }}>{text("Go to the deal", "اذهب إلى الصفقة")}</Link></Button>
     </div></div>
   );
 }

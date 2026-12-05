@@ -44,6 +44,11 @@ export const SEED_PROVIDERS: ProviderConfig[] = [
     jobs: candidateJobs(allOff('Waiting for integration meeting'), ['SA'], ['SAR'], false), limits: noLimits },
   { code: 'afs', nameEn: 'AFS · Arab Financial Services', nameAr: 'الخدمات المالية العربية (AFS)', adapter: 'afs', country: 'BH', status: 'not_connected', contact: '', notes: 'Bahrain and GCC candidate.', priceSource: 'awaiting quote',
     jobs: candidateJobs(allOff('Awaiting quote'), GCC.filter(c => c !== 'SA'), GCC_CUR.filter(c => c !== 'SAR'), false), limits: noLimits },
+  // Moyasar, TEST MODE ONLY (5 Dec 2026). Card pay-in (mada and credit cards through Moyasar's `creditcard` form) in SA/SAR.
+  // Payouts and refunds are NOT made through Moyasar: the payout leg stays on the existing simulated path, which is why the
+  // payout corridor is listed (one deal = one route); nothing is sent to Moyasar for it.
+  { code: 'moyasar', nameEn: 'Moyasar (test mode)', nameAr: 'ميسّر (وضع الاختبار)', adapter: 'moyasar', country: 'SA', status: 'not_connected', contact: '', notes: 'Sandbox keys only (pk_test_/sk_test_). Card pay-in only. Payouts and refunds are not available through Moyasar: they stay on the simulated path.', priceSource: 'provisional (no written quote yet)',
+    jobs: { ...candidateJobs({ ...allOff(), mada: sa(true), credit_card: sa(true), apple_pay: off('Off for now') }, ['SA'], ['SAR']), milestones: true }, limits: noLimits },
 ];
 
 export type FinanceRecordLike = { id: string; kind: string; subject_id: string; payload: any; created_at: string; actor_id?: string; reason?: string };

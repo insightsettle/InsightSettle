@@ -139,3 +139,45 @@ Seeded jobs: lite mada + bank transfer On, credit card Off; Geidea credit card O
 
 ### Tests
 `provider-management.test.ts` (10) + updated `multi-routing.test.ts` (16): no secret returned, masked display, second admin activates credentials, stubs never succeed, job off vs funded deal, rename keeps code, archive blocked, founder seeds. Full suite: 216 passed, 10 skipped (existing database-race tests). Browser check signed in as admin: all sections at 375px and 1280px, no page errors, no horizontal page scroll; test connection on lite showed "Adapter not built yet".
+
+## Moyasar — TEST MODE ONLY (5 Dec 2026)
+
+Founder request: connect Moyasar with sandbox keys only. Nothing published. `liveFlags` stay false; live keys are refused in code.
+
+### What works
+| Item | Status |
+|---|---|
+| Keys | Project Settings → Secrets only: `MOYASAR_TEST_PUBLISHABLE_KEY`, `MOYASAR_TEST_SECRET_KEY`, `MOYASAR_WEBHOOK_SECRET`. Never in chat, code, logs, docs or the console forms. Server guard accepts only `pk_test_` / `sk_test_`; anything else (including `pk_live_` / `sk_live_`) blocks the provider. The secret key is used on the server only; the publishable key is sent to the browser for the card form. |
+| Provider `moyasar` | In the registry with profile, jobs and limits like the others. Jobs: mada + credit card On (SA, SAR); Apple Pay and everything else Off; refunds Off. Status starts "Not connected". |
+| Price book | Two rows marked "Provisional — no written quote yet", equal to the simulated provider cost (mada 0.8% + 1, cards 1.9% + 1) so the D-66 margin check still runs. Not Moyasar's prices. |
+| Test connection | Real authenticated `GET https://api.moyasar.com/v1/payments?limit=1` (Basic auth, secret key + ":"). Recorded like other tests; shows success or Moyasar's exact reply (checked with an invalid test key: "HTTP 401: authentication_error — Invalid authorization credentials"). |
+| Funding | Only when the quote's route is `moyasar` (needs `routing_mode = price_book_sandbox`, approved by a second admin) and the test keys are set. The payment page shows Moyasar's embedded form (`Moyasar.init`): amount in halalas from the accepted quote, SAR, `methods: ['creditcard']`, description `INSIGHT deal <ref>`, metadata `deal_id`, `quote_id` and, for a milestone payment, `milestone_id`. |
+| Return address | `/api/public/payment-return?id=…`. Fetches `GET /v1/payments/{id}` with the secret key and requires: `status = paid`, amount and currency equal to the quote, metadata matching, not live. Then calls the same funding function the simulated provider uses (`fundDealCore`). Idempotent on the Moyasar payment id. A failed payment is stored as a failed attempt; the deal is not touched. |
+| Webhook | `/api/public/finance-webhook/moyasar/sandbox` handles `payment_paid`, `payment_failed`, `payment_refunded`, `payment_voided` and Moyasar's one-time `webhook_verification` code. `secret_token` compared in constant time; `live` must be `false`; the payment is fetched again from the API before acting; same idempotent path as the return address. `/production` is refused. |
+| Private storage (D-68) | `provider_payments` and `provider_webhook_events`: service role only, no customer or staff-browser access. The webhook secret token is stripped before an event is stored. Customer-facing transactions keep the neutral provider code and reference. |
+| Console | Providers → Moyasar → Connection shows which secrets are set (never their values), the webhook verification code for 30 minutes, and the latest test payments with result and reason. |
+
+### Rules kept
+- No direct database writes for party actions; simulated provider, fees, caps, approvals and public pricing unchanged (public pricing stays on simulated behaviour).
+- One deal = one provider. The simulated funding call is refused for a deal routed to Moyasar once test keys are set, so the card payment cannot be skipped.
+- With no Moyasar keys at all, a deal routed to Moyasar behaves like every other not-connected candidate: the simulation runs.
+- Paid at Moyasar but not applicable (expired quote, second payment for the same quote, frozen deal…) → stored as `needs_review`, staff notified, nothing applied automatically.
+
+### Not in this step
+- **Refunds / voids through Moyasar**: not built. A refund or void done in the Moyasar dashboard is recorded and staff are alerted; the deal is not changed. Needed: Moyasar's refund call tied to the existing two-person refund and dispute decisions, partial refunds, and settling Insight's refund record only on Moyasar's confirmation.
+- **Payouts through Moyasar**: not built. The payout leg of a Moyasar-routed deal runs on the existing simulated path (the payout corridor SA/SAR is listed on the provider only so the one-provider rule can route the deal). Needed: Moyasar's written answer on payouts and split payouts (auction owner/organiser legs), holding terms, and a written price quote.
+- Apple Pay / STC Pay: Off.
+
+### Tests
+`src/lib/moyasar.test.ts`: key-prefix guard, halalas conversion, amount / currency / metadata mismatch rejected, `live = true` rejected, bad webhook token rejected, live webhook rejected, idempotent double callback, simultaneous callback + webhook, failed attempt, duplicate payment for one quote, refund after funding, registry and provisional prices. Existing tests updated only where the provider list or the moved funding file required it.
+
+### Migration
+`0041_moyasar_sandbox.sql` (additive: the two private tables). The tool generated it as 0029; the file and its journal tag were renamed to 0041, as done for 0030. `drizzle-kit check` passes.
+
+### Unverified
+- No real Moyasar payment has been made yet (no keys in the project): form submission, 3-D Secure, the real return and webhook payloads are untested end to end.
+- Moyasar's documented payment object has no `live` field. Test mode is enforced by accepting only `sk_test_` keys (a test key cannot read live payments) and by rejecting `live = true` if it ever appears; webhooks must say `live = false`.
+- The form shows "Powered by Moyasar" and its own test-mode line. Not hidden.
+- The webhook does its work (re-fetch + funding) before answering, usually a few seconds; there is no background queue on this hosting. Moyasar retries non-2xx replies and the path is idempotent.
+- The auction winner screen was not adapted: a Moyasar-routed auction payment tells the winner to use the payment page.
+- Signed-in screens (payment page with a live card session, console panel) were not browser-tested; the embedded form itself was rendered at 375px and 1280px.

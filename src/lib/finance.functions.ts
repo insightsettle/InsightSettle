@@ -156,7 +156,7 @@ export const financeProviders = createServerFn({method:'GET'}).middleware([requi
   // Explicit column list: ciphertext and iv are never selected for the browser.
   const creds=await checked((supabaseAdmin as any).from('finance_provider_credentials').select('id,provider,environment,field,last4,set_by,set_at,status,proposal_id').order('set_at',{ascending:false}).limit(500));
   const { ADAPTERS } = await import('./finance/adapters');
-  const adapters=Object.fromEntries(Object.entries(ADAPTERS).map(([k,a])=>[k,{implemented:a.implemented,credentialFields:a.credentialFields,baseUrls:a.baseUrls,capabilities:a.capabilities}]));
+  const adapters=Object.fromEntries(Object.entries(ADAPTERS).map(([k,a])=>[k,{implemented:a.implemented,credentialFields:a.credentialFields,baseUrls:a.baseUrls,capabilities:a.capabilities,secretsNote:a.secretsNote??null,webhookReady:a.webhookReady===true}]));
   const pendingCount=state.records.filter(r=>!['approval','rejection','connection_test'].includes(r.kind)).filter(r=>!state.records.some(d=>(d.kind==='approval'||d.kind==='rejection')&&d.subject_id===r.id)).length;
   const exceptions=await checked(db.from('finance_records').select('id',{count:'exact'}).eq('kind','reconciliation_import').limit(1));
   return { ...state, credentials:(creds as any[]).map(projectCredential), adapters, pendingCount, reconciliationImports:(exceptions as any[]).length, actorId:context.userId };
@@ -220,8 +220,37 @@ export const financeTestConnection = createServerFn({method:'POST'}).middleware(
     const { decryptCredential } = await import('./finance/credentials.server');
     const rows=await checked((supabaseAdmin as any).from('finance_provider_credentials').select('field,ciphertext,iv').eq('provider',p.code).eq('environment',data.environment).eq('status','active')) as any[];
     const creds:Record<string,string>={};for(const r of rows)creds[r.field]=await decryptCredential(r.ciphertext,r.iv);
+    // Moyasar keys are project secrets (test keys only); the adapter refuses anything that is not sk_test_/pk_test_.
+    if(p.adapter==='moyasar'){const { readMoyasarKeys } = await import('./finance/moyasar.server');const k=readMoyasarKeys();creds['secret_key']=k.secret??'';creds['public_key']=k.publishable??'';}
     try{result=await adapter.testConnection(creds,data.environment);}catch{result={ok:false,implemented:true,message:['Connection test failed (details redacted).','فشل اختبار الاتصال (التفاصيل محجوبة).'] as const};}
   }
   await append(db,context,'connection_test',p.code,{environment:data.environment,provider:p.code,ok:result.ok,implemented:result.implemented,message:result.message[0]},'Connection test',data.key);
   return result;
+});
+
+/** Staff view of the Moyasar test-mode connection: which secrets are set (never their values), the one-time webhook code, recent test payments. */
+export const financeMoyasarStatus = createServerFn({method:'GET'}).middleware([requireSupabaseAuth]).handler(async({context})=>{
+  await staff(context);
+  const { readMoyasarKeys } = await import('./finance/moyasar.server');
+  const { isTestPublishable, isTestSecret } = await import('./finance/moyasar');
+  const k=readMoyasarKeys();
+  const flag=(v:string|undefined,ok:boolean)=>!v?'missing' as const:ok?'ok' as const:'wrong_prefix' as const;
+  const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
+  const admin=supabaseAdmin as any;
+  const since=new Date(Date.now()-30*60_000).toISOString();
+  const [code,payments,events]=await Promise.all([
+    admin.from('provider_webhook_events').select('payload,received_at').eq('provider','moyasar').eq('event_type','webhook_verification').gte('received_at',since).order('received_at',{ascending:false}).limit(1).maybeSingle(),
+    admin.from('provider_payments').select('id,provider_payment_id,status,provider_status,amount_minor,currency,reason,deal_id,source,created_at,updated_at').eq('provider','moyasar').order('created_at',{ascending:false}).limit(25),
+    admin.from('provider_webhook_events').select('id',{count:'exact',head:true}).eq('provider','moyasar'),
+  ]);
+  const dealIds=[...new Set(((payments.data??[]) as any[]).map(p=>p.deal_id).filter(Boolean))];
+  const refs=dealIds.length?await checked(admin.from('deals').select('id,ref').in('id',dealIds)) as any[]:[];
+  const refOf=new Map(refs.map(d=>[d.id,d.ref]));
+  return {
+    keys:{publishable:flag(k.publishable,isTestPublishable(k.publishable)),secret:flag(k.secret,isTestSecret(k.secret)),webhookSecret:!k.webhookSecret?'missing' as const:k.webhookSecret.length<8?'wrong_prefix' as const:'ok' as const},
+    state:k.state,
+    verification:code.data?{code:String(code.data.payload?.data?.verification_code??''),receivedAt:code.data.received_at as string}:null,
+    webhookEvents:events.count??0,
+    payments:((payments.data??[]) as any[]).map(p=>({id:p.id as string,providerPaymentId:p.provider_payment_id as string,status:p.status as string,providerStatus:p.provider_status as string|null,amountMinor:p.amount_minor==null?null:Number(p.amount_minor),currency:p.currency as string|null,reason:p.reason as string|null,dealRef:(refOf.get(p.deal_id)??null) as string|null,source:p.source as string|null,createdAt:p.created_at as string})),
+  };
 });

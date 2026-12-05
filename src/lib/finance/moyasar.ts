@@ -1,0 +1,178 @@
+/**
+ * Moyasar — TEST MODE ONLY (sandbox). Pure, browser-safe rules; no secrets and no network here.
+ * Source: docs.moyasar.com (payment form, fetch payment, webhook reference). Live keys are never accepted.
+ */
+export const MOYASAR_CODE = 'moyasar';
+export const MOYASAR_API = 'https://api.moyasar.com/v1';
+export const TEST_KEYS_ONLY = 'Only Moyasar test keys (pk_test_ / sk_test_) are accepted. Live keys are refused.';
+
+const clean = (k: unknown) => (typeof k === 'string' ? k.trim() : '');
+export const isTestPublishable = (k: unknown) => /^pk_test_\S{8,}$/.test(clean(k));
+export const isTestSecret = (k: unknown) => /^sk_test_\S{8,}$/.test(clean(k));
+
+export type KeyState = 'ready' | 'not_configured' | 'invalid';
+/** not_configured = neither key present; invalid = a key is missing or is not a test key (for example pk_live_ / sk_live_). */
+export function keyState(publishable: unknown, secret: unknown): KeyState {
+  if (!clean(publishable) && !clean(secret)) return 'not_configured';
+  return isTestPublishable(publishable) && isTestSecret(secret) ? 'ready' : 'invalid';
+}
+/** Throws unless both keys are test keys. The message never contains a key. */
+export function assertTestKeys(publishable: unknown, secret: unknown) {
+  if (!isTestPublishable(publishable) || !isTestSecret(secret)) throw new Error(TEST_KEYS_ONLY);
+}
+export function assertTestSecret(secret: unknown) {
+  if (!isTestSecret(secret)) throw new Error(TEST_KEYS_ONLY);
+}
+
+/** SAR quote total → halalas, exactly. Refuses anything that is not a whole number of halalas. */
+export function toHalalas(total: number | string): number {
+  const s = typeof total === 'number' ? total.toFixed(2) : String(total).trim();
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) throw new Error('Amount is not a valid SAR amount');
+  const [whole = '0', fraction = ''] = s.split('.');
+  const n = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  if (!Number.isSafeInteger(n) || n < 100) throw new Error('Amount is below the card minimum');
+  return n;
+}
+
+/** Constant-time string comparison (both sides hashed first, so length does not leak either). */
+export async function safeEqual(a: string, b: string) {
+  const enc = new TextEncoder();
+  const [x, y] = await Promise.all([crypto.subtle.digest('SHA-256', enc.encode(a)), crypto.subtle.digest('SHA-256', enc.encode(b))]);
+  const u = new Uint8Array(x), v = new Uint8Array(y);
+  let diff = 0;
+  for (let i = 0; i < u.length; i++) diff |= u[i]! ^ v[i]!;
+  return diff === 0;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID.test(v);
+
+export type MoyasarPayment = {
+  id: string; status: string; amount: number; currency: string;
+  live?: boolean; message?: string | null; metadata?: Record<string, unknown> | null;
+  [k: string]: unknown;
+};
+export type Expected = { amountMinor: number; currency: string; dealId: string; quoteId: string; milestoneId: string | null };
+export type Check = { ok: true } | { ok: false; kind: 'failed' | 'pending' | 'reversed' | 'rejected'; reason: string };
+
+/** The server-side verification of a fetched payment against the accepted quote. Every condition must hold. */
+export function checkPayment(p: MoyasarPayment, e: Expected): Check {
+  if (p.live === true) return { ok: false, kind: 'rejected', reason: 'live_payment_rejected' };
+  if (p.status === 'failed') return { ok: false, kind: 'failed', reason: `payment_failed: ${String(p.message ?? 'declined').slice(0, 200)}` };
+  if (p.status === 'initiated') return { ok: false, kind: 'pending', reason: 'payment_not_completed' };
+  if (p.status === 'refunded' || p.status === 'voided') return { ok: false, kind: 'reversed', reason: `payment_${p.status}` };
+  if (p.status !== 'paid') return { ok: false, kind: 'rejected', reason: `unexpected_status_${String(p.status).slice(0, 30)}` };
+  if (!Number.isInteger(p.amount) || p.amount !== e.amountMinor) return { ok: false, kind: 'rejected', reason: 'amount_mismatch' };
+  if (String(p.currency).toUpperCase() !== e.currency) return { ok: false, kind: 'rejected', reason: 'currency_mismatch' };
+  const md = p.metadata ?? {};
+  if (md['deal_id'] !== e.dealId || md['quote_id'] !== e.quoteId) return { ok: false, kind: 'rejected', reason: 'metadata_mismatch' };
+  const milestone = md['milestone_id'] == null || md['milestone_id'] === '' ? null : md['milestone_id'];
+  if (milestone !== e.milestoneId) return { ok: false, kind: 'rejected', reason: 'metadata_mismatch' };
+  return { ok: true };
+}
+
+export const WEBHOOK_PAYMENT_EVENTS = ['payment_paid', 'payment_failed', 'payment_refunded', 'payment_voided'] as const;
+export type WebhookDecision =
+  | { ok: false; status: number; reason: string }
+  | { ok: true; kind: 'verification'; eventId: string; code: string }
+  | { ok: true; kind: 'payment'; eventId: string; type: string; paymentId: string }
+  | { ok: true; kind: 'ignored'; eventId: string; type: string };
+
+/** Decides what a webhook request is. The secret token is checked first, in constant time; live events are refused. */
+export async function checkWebhook(body: unknown, secret: string | undefined): Promise<WebhookDecision> {
+  if (!secret || secret.length < 8) return { ok: false, status: 503, reason: 'webhook_secret_not_configured' };
+  const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const token = typeof b['secret_token'] === 'string' ? b['secret_token'] : '';
+  if (!(await safeEqual(token, secret))) return { ok: false, status: 401, reason: 'bad_token' };
+  const type = typeof b['type'] === 'string' ? b['type'].slice(0, 60) : '';
+  const eventId = typeof b['id'] === 'string' && b['id'] ? b['id'].slice(0, 80) : '';
+  if (!type || !eventId) return { ok: false, status: 400, reason: 'malformed_event' };
+  const data = (b['data'] && typeof b['data'] === 'object' ? b['data'] : {}) as Record<string, unknown>;
+  if (type === 'webhook_verification') {
+    const code = typeof data['verification_code'] === 'string' ? data['verification_code'] : '';
+    return /^\d{4,10}$/.test(code) ? { ok: true, kind: 'verification', eventId, code } : { ok: false, status: 400, reason: 'malformed_event' };
+  }
+  // Test mode only: the event must say live=false explicitly.
+  if (b['live'] !== false) return { ok: false, status: 400, reason: 'live_event_rejected' };
+  if (!(WEBHOOK_PAYMENT_EVENTS as readonly string[]).includes(type)) return { ok: true, kind: 'ignored', eventId, type };
+  if (!isUuid(data['id'])) return { ok: false, status: 400, reason: 'malformed_event' };
+  return { ok: true, kind: 'payment', eventId, type, paymentId: data['id'] };
+}
+
+export type StoredPayment = { status: string; deal_id: string | null; transaction_id: string | null };
+export type QuoteInfo = { id: string; dealId: string; buyerId: string; total: number | string; currency: string; milestoneId: string | null; routeProvider: string };
+export type PaymentFields = { status: string; provider_status: string; deal_id: string | null; fx_quote_id: string | null; milestone_id: string | null; amount_minor: number | null; currency: string | null; reason: string | null; transaction_id?: string | null; response: unknown; source: string };
+export type PaymentDeps = {
+  fetchPayment(id: string): Promise<MoyasarPayment>;
+  loadQuote(quoteId: string): Promise<QuoteInfo | null>;
+  store: {
+    get(paymentId: string): Promise<StoredPayment | null>;
+    /** Atomically takes the right to apply this payment; false when another request holds it or it is already applied. */
+    claim(paymentId: string, fields: PaymentFields): Promise<boolean>;
+    /** Saves a state. Must never overwrite an applied payment unless `reversal` is true. */
+    record(paymentId: string, fields: PaymentFields, reversal?: boolean): Promise<void>;
+    otherAppliedForQuote(quoteId: string, paymentId: string): Promise<boolean>;
+  };
+  /** The SAME funding function the simulated provider uses. */
+  fund(input: { dealId: string; quoteId: string; buyerId: string }): Promise<{ ok: boolean; message: string; transactionId?: string | undefined }>;
+  alertStaff?(dealId: string | null, title: string, body: string): Promise<void>;
+};
+export type PaymentOutcome = { outcome: 'applied' | 'failed' | 'pending' | 'rejected' | 'needs_review' | 'reversed' | 'processing'; dealId: string | null; transactionId?: string | null; reason?: string; idempotent?: boolean };
+
+/**
+ * One path for the browser callback and the webhook. Always re-fetches the payment from the provider, verifies it
+ * against the accepted quote, and funds the deal at most once per provider payment id.
+ * A failed payment is recorded as a failed attempt; the deal is not touched.
+ */
+export async function processPayment(deps: PaymentDeps, paymentId: string, source: 'callback' | 'webhook'): Promise<PaymentOutcome> {
+  if (!isUuid(paymentId)) return { outcome: 'rejected', dealId: null, reason: 'invalid_payment_id' };
+  const p = await deps.fetchPayment(paymentId);
+  if (p.id !== paymentId) return { outcome: 'rejected', dealId: null, reason: 'payment_id_mismatch' };
+  const existing = await deps.store.get(paymentId);
+  const md = p.metadata ?? {};
+  const quote = isUuid(md['quote_id']) ? await deps.loadQuote(md['quote_id']) : null;
+  const base: PaymentFields = {
+    status: 'rejected', provider_status: String(p.status).slice(0, 30), deal_id: quote?.dealId ?? null, fx_quote_id: quote?.id ?? null, milestone_id: quote?.milestoneId ?? null,
+    amount_minor: Number.isInteger(p.amount) ? p.amount : null, currency: typeof p.currency === 'string' ? p.currency.slice(0, 3).toUpperCase() : null, reason: null, response: p, source,
+  };
+  const dealId = quote?.dealId ?? existing?.deal_id ?? null;
+  if (!quote || quote.routeProvider !== MOYASAR_CODE || quote.currency !== 'SAR') {
+    const reason = !quote ? 'quote_not_found' : quote.routeProvider !== MOYASAR_CODE ? 'deal_not_routed_to_provider' : 'currency_mismatch';
+    if (existing?.status !== 'applied') await deps.store.record(paymentId, { ...base, reason });
+    return { outcome: 'rejected', dealId, reason };
+  }
+  let expected: Expected;
+  try { expected = { amountMinor: toHalalas(quote.total), currency: 'SAR', dealId: quote.dealId, quoteId: quote.id, milestoneId: quote.milestoneId }; }
+  catch { await deps.store.record(paymentId, { ...base, reason: 'quote_amount_invalid' }); return { outcome: 'rejected', dealId, reason: 'quote_amount_invalid' }; }
+  const check = checkPayment(p, expected);
+  if (!check.ok) {
+    if (check.kind === 'reversed') {
+      await deps.store.record(paymentId, { ...base, status: p.status === 'refunded' ? 'refunded' : 'voided', reason: check.reason }, true);
+      if (existing?.status === 'applied') await deps.alertStaff?.(dealId, 'Provider payment reversed (sandbox)', `A payment already applied to a deal is now ${p.status} at the provider. No automatic change was made to the deal.`);
+      return { outcome: 'reversed', dealId, reason: check.reason };
+    }
+    if (existing?.status === 'applied') return { outcome: 'applied', dealId, transactionId: existing.transaction_id, idempotent: true };
+    const status = check.kind === 'failed' ? 'failed' : check.kind === 'pending' ? 'received' : 'rejected';
+    await deps.store.record(paymentId, { ...base, status, reason: check.reason });
+    return { outcome: check.kind === 'failed' ? 'failed' : check.kind === 'pending' ? 'pending' : 'rejected', dealId, reason: check.reason };
+  }
+  // Verified paid. Idempotent on the provider payment id.
+  if (existing?.status === 'applied') return { outcome: 'applied', dealId, transactionId: existing.transaction_id, idempotent: true };
+  if (!(await deps.store.claim(paymentId, { ...base, status: 'applying', reason: null }))) {
+    const now = await deps.store.get(paymentId);
+    return now?.status === 'applied' ? { outcome: 'applied', dealId, transactionId: now.transaction_id, idempotent: true } : { outcome: 'processing', dealId };
+  }
+  const review = async (reason: string): Promise<PaymentOutcome> => {
+    await deps.store.record(paymentId, { ...base, status: 'needs_review', reason });
+    await deps.alertStaff?.(dealId, 'Provider payment needs review (sandbox)', `A test payment was paid at the provider but was not applied to the deal: ${reason}`);
+    return { outcome: 'needs_review', dealId, reason };
+  };
+  if (await deps.store.otherAppliedForQuote(quote.id, paymentId)) return review('duplicate_payment_for_quote');
+  let funded: Awaited<ReturnType<PaymentDeps['fund']>>;
+  try { funded = await deps.fund({ dealId: quote.dealId, quoteId: quote.id, buyerId: quote.buyerId }); }
+  catch (e) { return review(`funding_error: ${e instanceof Error ? e.message.slice(0, 200) : 'unknown'}`); }
+  if (!funded.ok) return review(`funding_refused: ${funded.message.slice(0, 200)}`);
+  try { await deps.store.record(paymentId, { ...base, status: 'applied', reason: null, transaction_id: funded.transactionId ?? null }); }
+  catch { return review('duplicate_payment_for_quote'); }
+  return { outcome: 'applied', dealId, transactionId: funded.transactionId ?? null };
+}

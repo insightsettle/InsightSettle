@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
-import { queryOptions, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import { toast } from 'sonner';
 import { Plus, ShieldAlert } from '@/components/icons';
@@ -11,7 +11,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useLocale } from '@/lib/locale';
-import { financeApprove, financeCredentialPropose, financeProviderPropose, financeProviders, financeReject, financeRoutingPropose, financeTestConnection } from '@/lib/finance.functions';
+import { financeApprove, financeCredentialPropose, financeMoyasarStatus, financeProviderPropose, financeProviders, financeReject, financeRoutingPropose, financeTestConnection } from '@/lib/finance.functions';
 import { JOB_METHODS, type ProviderConfig, type ProviderJobs, type ProviderLimits } from '@/lib/finance/provider-config';
 import { PriceBook, RoutingWarnings } from './MultiProvider';
 
@@ -155,7 +155,8 @@ function ConnectionTab({ p, data }: { p: ProviderConfig; data: Data }) {
     <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{text('Adapter', 'المحوّل')}: <span dir="ltr">{p.adapter}</span></span>{adapter.implemented ? <StatusBadge status="simulated" /> : <StatusBadge status="not_connected" />}</div>
     {!adapter.implemented && <p className="rounded-lg border border-border bg-muted p-3 text-sm">{text("Adapter not built yet: waiting for the provider's official API documentation. Credentials can be stored for later but no call is made.", 'لم يُبنَ المحوّل بعد: بانتظار وثائق الواجهة الرسمية. يمكن حفظ بيانات الاعتماد لاحقاً دون إجراء أي اتصال.')}</p>}
     <div className="space-y-3"><h3 className="font-semibold">{text('Sandbox credentials', 'بيانات اعتماد بيئة الاختبار')}</h3>
-      {!adapter.credentialFields.length && <p className="text-sm text-muted-foreground">{text('This adapter needs no credentials.', 'لا يحتاج هذا المحوّل بيانات اعتماد.')}</p>}
+      {!adapter.credentialFields.length && <p className="text-sm text-muted-foreground">{adapter.secretsNote ? text(adapter.secretsNote[0], adapter.secretsNote[1]) : text('This adapter needs no credentials.', 'لا يحتاج هذا المحوّل بيانات اعتماد.')}</p>}
+      {p.adapter === 'moyasar' && <MoyasarPanel />}
       {adapter.credentialFields.map(f => { const active = creds.find(c => c.field === f.key && c.status === 'active'); const pending = creds.find(c => c.field === f.key && c.status === 'pending'); return <div key={f.key} className="grid min-w-0 gap-2 rounded-lg border border-border p-3 sm:grid-cols-[1fr_auto] sm:items-end">
         <div className="min-w-0 space-y-1"><Label htmlFor={`cr-${f.key}`}>{text(f.labelEn, f.labelAr)}</Label>
           <Input id={`cr-${f.key}`} type={f.secret ? 'password' : 'text'} autoComplete="off" className="w-full min-w-0" placeholder={active ? text(`Active ${active.masked} — enter to replace`, `فعّال ${active.masked} — أدخل قيمة للاستبدال`) : text('Not set', 'غير محدد')} value={values[f.key] ?? ''} onChange={e => setValues({ ...values, [f.key]: e.target.value })} />
@@ -163,15 +164,37 @@ function ConnectionTab({ p, data }: { p: ProviderConfig; data: Data }) {
         <div className="flex gap-2"><Button size="sm" disabled={busy || reason.trim().length < 3 || (values[f.key] ?? '').length < 4} onClick={() => run(() => propose({ data: { provider: p.code, field: f.key, action: 'set', value: values[f.key]!, environment: 'sandbox', reason, key: crypto.randomUUID() } }).then(() => setValues({ ...values, [f.key]: '' })), text('Stored encrypted; awaiting a second administrator.', 'حُفظ مشفّراً؛ بانتظار مدير ثانٍ.'))}>{active ? text('Replace', 'استبدال') : text('Save', 'حفظ')}</Button>
           {active && <Button size="sm" variant="outline" disabled={busy || reason.trim().length < 3} onClick={() => run(() => propose({ data: { provider: p.code, field: f.key, action: 'remove', environment: 'sandbox', reason, key: crypto.randomUUID() } }), text('Removal proposed.', 'اقتُرحت الإزالة.'))}>{text('Remove', 'إزالة')}</Button>}</div>
       </div>; })}
-      <Reason id="cr-reason" value={reason} onChange={setReason} />
+      {adapter.credentialFields.length > 0 && <Reason id="cr-reason" value={reason} onChange={setReason} />}
     </div>
     <div className="space-y-2"><Button variant="outline" disabled={busy} onClick={() => run(async () => setResult((await test({ data: { provider: p.code, environment: 'sandbox', key: crypto.randomUUID() } })).message), text('Test recorded.', 'سُجّل الاختبار.'))}>{text('Test connection (sandbox)', 'اختبار الاتصال (تجريبي)')}</Button>
       {result && <p className="rounded-lg border border-border p-3 text-sm">{text(result[0], result[1])}</p>}</div>
     <div className="space-y-1"><h3 className="font-semibold">{text('Webhook URL to give the provider', 'رابط الإشعارات الذي يُعطى للمزوّد')}</h3>
       {(['sandbox', 'production'] as const).map(env => <p key={env} className="break-all rounded-md bg-muted p-2 text-xs" dir="ltr">{env}: {origin}/api/public/finance-webhook/{p.code}/{env}</p>)}
-      <p className="text-xs text-muted-foreground">{text('Requests are refused until the adapter verifies signatures from the official specification.', 'تُرفض الطلبات حتى يتحقق المحوّل من التوقيع وفق المواصفة الرسمية.')}</p></div>
+      <p className="text-xs text-muted-foreground">{adapter.webhookReady
+        ? text('Sandbox: accepted only with the correct secret token and live=false; the payment is fetched again from the provider before anything is done. Production is refused. Use the published site address (insightsettle.com) in the provider dashboard.', 'بيئة الاختبار: يُقبل فقط مع الرمز السري الصحيح و live=false، ويُعاد جلب الدفعة من المزوّد قبل أي إجراء. يُرفض الإنتاج. استخدم عنوان الموقع المنشور (insightsettle.com) في لوحة المزوّد.')
+        : text('Requests are refused until the adapter verifies signatures from the official specification.', 'تُرفض الطلبات حتى يتحقق المحوّل من التوقيع وفق المواصفة الرسمية.')}</p></div>
     <div className="space-y-2 rounded-lg border border-destructive/30 p-4"><div className="flex items-center gap-2"><h3 className="font-semibold">{text('Production', 'الإنتاج')}</h3><StatusBadge status="production_locked" /></div>
       <ul className="list-inside list-disc text-sm">{[['Written contract', 'عقد مكتوب'], ['Official API documentation', 'وثائق الواجهة الرسمية'], ['Sandbox tests passed', 'نجاح اختبارات بيئة الاختبار'], ['Webhook verified', 'التحقق من الإشعارات'], ['Founder approval', 'موافقة المؤسس']].map(([en, ar]) => <li key={en}>☐ {text(en!, ar!)}</li>)}</ul></div>
+  </div>;
+}
+
+/** Moyasar test mode: which secrets are set (never their values), the one-time webhook code and recent test payments. */
+function MoyasarPanel() {
+  const { text } = useLocale(); const status = useServerFn(financeMoyasarStatus);
+  const q = useQuery({ queryKey: ['finance-moyasar-status'], queryFn: () => status(), refetchInterval: 15_000 });
+  const label = (v: 'ok' | 'missing' | 'wrong_prefix', test = true) => v === 'ok' ? text(test ? 'Set · test key' : 'Set', test ? 'مضبوط · مفتاح اختبار' : 'مضبوط') : v === 'missing' ? text('Not set', 'غير مضبوط') : text(test ? 'Refused: not a test key' : 'Too short', test ? 'مرفوض: ليس مفتاح اختبار' : 'قصير جداً');
+  if (q.isPending) return <p className="text-sm text-muted-foreground">{text('Checking…', 'جارٍ التحقق…')}</p>;
+  if (q.isError || !q.data) return <p className="text-sm text-destructive">{text('Status unavailable.', 'الحالة غير متاحة.')}</p>;
+  const d = q.data;
+  return <div className="space-y-4">
+    <ul className="divide-y divide-border rounded-lg border border-border text-sm">{([['MOYASAR_TEST_PUBLISHABLE_KEY', d.keys.publishable, true], ['MOYASAR_TEST_SECRET_KEY', d.keys.secret, true], ['MOYASAR_WEBHOOK_SECRET', d.keys.webhookSecret, false]] as const).map(([k, v, t]) =>
+      <li key={k} className="flex flex-wrap items-center justify-between gap-2 p-3"><span className="break-all font-mono text-xs" dir="ltr">{k}</span><span className={v === 'ok' ? 'text-primary' : v === 'missing' ? 'text-muted-foreground' : 'text-destructive'}>{label(v, t)}</span></li>)}</ul>
+    <p className="text-xs text-muted-foreground">{d.state === 'ready' ? text('Deals routed to this provider are paid in its embedded test card form. Live keys are never accepted.', 'الصفقات الموجّهة إلى هذا المزوّد تُدفع عبر نموذج بطاقة الاختبار المضمّن. لا تُقبل المفاتيح الحية أبداً.') : d.state === 'invalid' ? text('A key is missing or is not a test key: payments routed to this provider are blocked.', 'أحد المفاتيح مفقود أو ليس مفتاح اختبار: المدفوعات الموجّهة إلى هذا المزوّد موقوفة.') : text('No keys yet: deals routed to this provider keep using the simulation.', 'لا مفاتيح بعد: الصفقات الموجّهة إلى هذا المزوّد تستمر على المحاكاة.')}</p>
+    {d.verification && <p className="rounded-lg border border-primary/40 bg-primary/10 p-3 text-sm">{text('Webhook verification code (enter it in the provider dashboard within 30 minutes):', 'رمز التحقق من الإشعارات (أدخله في لوحة المزوّد خلال 30 دقيقة):')} <b className="font-mono text-base tracking-widest" dir="ltr">{d.verification.code}</b></p>}
+    <div className="space-y-2"><h4 className="text-sm font-semibold">{text('Recent test payments', 'آخر مدفوعات الاختبار')} <span className="font-normal text-muted-foreground">· {text('webhook events received', 'إشعارات مستلمة')}: {d.webhookEvents}</span></h4>
+      {d.payments.length ? <div className="max-w-full overflow-x-auto rounded-lg border border-border"><table className="w-full text-xs"><thead className="bg-muted"><tr>{[text('Time', 'الوقت'), text('Deal', 'الصفقة'), text('Amount', 'المبلغ'), text('Result', 'النتيجة'), text('Provider status', 'حالة المزوّد'), text('Reason', 'السبب'), text('Provider payment id', 'معرّف الدفعة لدى المزوّد')].map(h => <th key={h} className="whitespace-nowrap p-2 text-start">{h}</th>)}</tr></thead>
+        <tbody>{d.payments.map(x => <tr key={x.id} className="border-t border-border"><td className="whitespace-nowrap p-2">{new Date(x.createdAt).toLocaleString()}</td><td className="p-2" dir="ltr">{x.dealRef ?? '—'}</td><td className="whitespace-nowrap p-2 tabular-nums" dir="ltr">{x.amountMinor == null ? '—' : `${(x.amountMinor / 100).toFixed(2)} ${x.currency ?? ''}`}</td><td className="p-2" dir="ltr"><b>{x.status}</b></td><td className="p-2" dir="ltr">{x.providerStatus ?? '—'}</td><td className="p-2" dir="ltr">{x.reason ?? '—'}</td><td className="p-2 font-mono" dir="ltr">{x.providerPaymentId}</td></tr>)}</tbody></table></div>
+        : <p className="text-sm text-muted-foreground">{text('No test payments yet.', 'لا مدفوعات اختبار بعد.')}</p>}</div>
   </div>;
 }
 

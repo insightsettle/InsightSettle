@@ -18,10 +18,13 @@ it('suspended funding stops before any quote is consumed in whole-deal and per-m
     const chain = { middleware: () => chain, inputValidator: () => chain, handler: (fn: unknown) => fn };
     return chain;
   };
-  const source = readFileSync(new URL('./payments.functions.ts', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/\bimport\(/g, 'importDependency(');
-  const compiled = transpileModule(source, { compilerOptions: { module: ModuleKind.CommonJS } }).outputText;
+  // The funding rules live in deal-funding.server.ts; the server function in payments.functions.ts only calls them.
+  const load = (file: string) => transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/\bimport\(/g, 'importDependency('), { compilerOptions: { module: ModuleKind.CommonJS } }).outputText;
   const handlers: Record<string, unknown> = {};
-  new Function('exports', 'createServerFn', 'z', 'requireSupabaseAuth', 'importDependency', compiled)(handlers, createServerFn, z, {}, async (name: string) => name.endsWith('client.server') ? { supabaseAdmin: db } : name.endsWith('payment-provider.server') ? { getPaymentProvider: () => ({ id: 'demo', label: 'Demo' }) } : {});
+  const funding: Record<string, unknown> = {};
+  const importDependency = async (name: string) => name.endsWith('deal-funding.server') ? funding : name.endsWith('client.server') ? { supabaseAdmin: db } : name.endsWith('payment-provider.server') ? { getPaymentProvider: () => ({ id: 'demo', label: 'Demo' }) } : {};
+  new Function('exports', 'importDependency', load('./deal-funding.server.ts'))(funding, importDependency);
+  new Function('exports', 'createServerFn', 'z', 'requireSupabaseAuth', 'importDependency', load('./payments.functions.ts'))(handlers, createServerFn, z, {}, importDependency);
   const fund = handlers.startDealFunding as (args: unknown) => Promise<{ ok: boolean; message: string }>;
   for (mode of ['upfront', 'per_milestone']) {
     accessed.length = 0;

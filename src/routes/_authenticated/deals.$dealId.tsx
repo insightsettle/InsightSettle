@@ -236,6 +236,8 @@ function OrdinaryDealPage() {
   const payment = useMutation({
     mutationFn: async (fn: () => Promise<PaymentResult>) => fn(),
     onSuccess: (result) => {
+      // Deals paid by card are completed on the secure payment page.
+      if (result.checkout === "card_form" && deal) { void navigate({ to: "/pay/$dealId", params: { dealId: deal.ref } }); return; }
       setPaymentNotice(result);
       if (result.ok) setQuote(null);
       refresh();

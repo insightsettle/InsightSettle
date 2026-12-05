@@ -58,7 +58,7 @@ describe('provider configuration', () => {
     expect(archiveBlockers('tap', SEED_ROUTING.rules, 0)).toEqual([]);
   });
   it('seeds the founder assignments and exactly five providers', () => {
-    expect(SEED_PROVIDERS.map(p => p.code)).toEqual(['manual', 'lite', 'geidea', 'tap', 'afs']);
+    expect(SEED_PROVIDERS.map(p => p.code)).toEqual(['manual', 'lite', 'geidea', 'tap', 'afs', 'moyasar']);
     const by = (c: string) => SEED_PROVIDERS.find(p => p.code === c)!;
     expect([by('lite').jobs.payin.mada.on, by('lite').jobs.payin.credit_card.on, by('lite').jobs.payin.bank_transfer.on]).toEqual([true, false, true]);
     // Geidea closed by the founder on 28 Oct: archived, nothing switched on.

@@ -44,6 +44,11 @@ export const SEED_PRICE_BOOK: PriceRow[] = [
     percent: null, fixed: 0, cap: null, maxPerPayment: null, maxHoldDays: null, validFrom: V, source: 'reference' as const, evidence: 'AFS: awaiting quote and specifications.',
   }))),
   ...SIM('bank_transfer', 0, 5), ...SIM('mada', 0.8, 1), ...SIM('credit_card', 1.9, 1),
+  // Moyasar: PROVISIONAL, no written quote yet. Same numbers as the simulated provider so D-66 margin checks still run. Not Moyasar's prices.
+  ...([['mada', 0.8], ['credit_card', 1.9]] as const).map(([method, percent]): PriceRow => ({
+    provider: 'moyasar', method, country: 'SA', currency: 'SAR', percent, fixed: 1, cap: null, maxPerPayment: null, maxHoldDays: null, validFrom: '2026-12-05',
+    source: 'reference', evidence: 'Provisional — no written quote yet. Uses the current simulated provider cost; not a Moyasar price.',
+  })),
 ];
 
 export type RouteRule = {
