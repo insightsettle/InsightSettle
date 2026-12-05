@@ -181,3 +181,31 @@ Founder request: connect Moyasar with sandbox keys only. Nothing published. `liv
 - The webhook does its work (re-fetch + funding) before answering, usually a few seconds; there is no background queue on this hosting. Moyasar retries non-2xx replies and the path is idempotent.
 - The auction winner screen was not adapted: a Moyasar-routed auction payment tells the winner to use the payment page.
 - Signed-in screens (payment page with a live card session, console panel) were not browser-tested; the embedded form itself was rendered at 375px and 1280px.
+
+## Moyasar sandbox end-to-end test (5 Dec 2026, 23:29–23:43 UTC)
+
+Run through the normal screens with fictional accounts. Nothing published.
+
+| Step | Result |
+|---|---|
+| Test connection from the Connection tab | Recorded: Connected to Moyasar test mode (HTTP 200) |
+| `routing_mode = price_book_sandbox` | Proposed by admin@, approved by a second admin |
+| SAR 500 goods deal DL-66953, SA buyer and SA seller | Credit card quote routed to `moyasar` (seed-1/R2); buyer total SAR 672.04 (fee 149.60 + VAT 22.44) |
+| Test Visa 4111 1111 1111 1111 + 3-D Secure emulator | Paid; return address applied it; deal `held`; one funding transaction PAY-D1A54898; invoice INV-1133 |
+| Webhook `payment_paid` on the dev address | HTTP 200, stored, no second funding |
+| Ledger | Deal debits = credits = 1,172.04; held 500.00; SAR and BHD ledgers sum to 0 |
+| Failed card 4111 1182 5025 2531 on DL-69885 | Deal stays `pending_funding`; failed attempt recorded; no transaction or ledger rows |
+| Return to `simulated_only` | Proposed, NOT approved (founder decides) |
+
+### Fixed during the test
+- Routing received the buyer's country as the name "Saudi Arabia" instead of "SA", so no rule matched and every method showed "not available". `resolveRoute` now normalizes countries (test added in `multi-routing.test.ts`).
+
+### Open observations (not changed)
+- The pay page starts on mada even when the buyer chose credit card on the deal page.
+- mada cards cannot be paid through Moyasar today: mada routes to lite (R1), and the card form on the credit card route accepts Visa/Mastercard only.
+- A webhook that arrives while the return address is applying the same payment keeps the stored outcome `processing`; it is not updated to `applied` afterwards.
+- Customer wording still says the payment provider is simulated (top banner, "Confirmed by the payment provider (simulated)", reference `SIM-…`) after a real test-mode card payment.
+- The failed-payment message on the pay page is English only on the Arabic screen.
+- The card form's stylesheet file (its file name contains the provider name) is linked in the page source of every page in the dev preview; not visible text.
+- Minimum fee makes a SAR 500 deal cost SAR 149.60 in fees (existing pricing, unchanged).
+- Still untested: refunds/voids, payouts, milestone payments, auction winner payment, 375px run of the paid flow, the published site.

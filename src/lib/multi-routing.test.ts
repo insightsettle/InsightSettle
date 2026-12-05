@@ -12,6 +12,11 @@ const fee = (amountSar: number, method: string) => method === 'bank_transfer' ? 
 const margin = (i: RouteInput) => { const r = route(i); return checkMethod(i.method as any, i.amountSar, fee(i.amountSar, i.method), r.provider ? r.costSar : null); };
 
 describe('founder test cases', () => {
+  it('a country stored as a name routes exactly like its code', () => {
+    const named = { ...sa('mada', 2000), payerCountry: 'Saudi Arabia', payeeCountry: 'saudi arabia' };
+    expect(route(named)).toMatchObject({ provider: 'lite', ruleId: 'R1', costSar: 17 });
+    expect(route({ ...sa('mada', 2000), payerCountry: 'Atlantis' }).provider).not.toBe('lite');
+  });
   it('SAR 2,000 mada SA→SA → lite, cost 17, margin 1.65%', () => {
     expect(route(sa('mada', 2000))).toMatchObject({ provider: 'lite', ruleId: 'R1', costSar: 17 });
     expect(margin(sa('mada', 2000))).toMatchObject({ allowed: true }); expect(margin(sa('mada', 2000)).margin).toBeCloseTo(0.0165, 6);

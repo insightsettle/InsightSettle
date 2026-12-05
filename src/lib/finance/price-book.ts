@@ -6,6 +6,7 @@
  * which is SAR for every priced row today.
  */
 import { providers } from './providers';
+import { normalizeCountry } from '../fees';
 import { jobReasons, SEED_PROVIDERS, effectiveProviders, type ProviderConfig } from './provider-config';
 
 export const ROUTE_METHODS = ['mada', 'credit_card', 'bank_transfer', 'benefit_debit', 'benefitpay', 'apple_pay'] as const;
@@ -131,7 +132,9 @@ function matches(r: RouteRule, i: RouteInput) {
  * the next matching rule is tried. Legs are never split: a provider must pass pay-in AND payout checks itself.
  * `locked` = provider already recorded on a funded deal; it is the only candidate (rule changes never re-route).
  */
-export function resolveRoute(book: PriceRow[], table: RoutingTable, i: RouteInput, locked?: { provider: string; version: string } | null, list: ProviderConfig[] = SEED_PROVIDERS): RouteResult {
+export function resolveRoute(book: PriceRow[], table: RoutingTable, input: RouteInput, locked?: { provider: string; version: string } | null, list: ProviderConfig[] = SEED_PROVIDERS): RouteResult {
+  // Profiles may hold a country name ("Saudi Arabia") instead of its code; rules and price rows use codes.
+  const i: RouteInput = { ...input, payerCountry: normalizeCountry(input.payerCountry) ?? input.payerCountry, payeeCountry: normalizeCountry(input.payeeCountry) ?? input.payeeCountry };
   const rejected: Rejection[] = [];
   const pick = (provider: string, ruleId: string | null, version: string, extra: string[], funded = false): RouteResult | null => {
     const e = eligibility(book, provider, i, list, funded);
