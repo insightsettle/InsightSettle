@@ -14,6 +14,46 @@ export type Database = {
   }
   public: {
     Tables: {
+      ad_media_jobs: {
+        Row: {
+          created_at: string | null
+          error: string | null
+          id: string
+          model: string
+          name: string
+          path: string | null
+          prompt: string
+          ref_names: string[]
+          status: string
+          updated_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string | null
+          error?: string | null
+          id?: string
+          model?: string
+          name: string
+          path?: string | null
+          prompt: string
+          ref_names?: string[]
+          status?: string
+          updated_at?: string | null
+        }
+        Update: {
+          created_at?: string | null
+          error?: string | null
+          id?: string
+          model?: string
+          name?: string
+          path?: string | null
+          prompt?: string
+          ref_names?: string[]
+          status?: string
+          updated_at?: string | null
+        }
+        Relationships: []
+      }
       auction_fee_settings: {
         Row: {
           default_commission: number
@@ -26,6 +66,7 @@ export type Database = {
           percent: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           default_commission?: number
           fixed_usd?: number
@@ -66,6 +107,7 @@ export type Database = {
           status: string
           title: string
         }
+        ComputedFields: never
         Insert: {
           auction_id: string
           deal_id?: string | null
@@ -149,6 +191,7 @@ export type Database = {
           stream_url: string | null
           title: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           currency: string
@@ -191,6 +234,7 @@ export type Database = {
           old_value: Json | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           action: string
           created_at?: string
@@ -227,6 +271,7 @@ export type Database = {
           user_id: string
           verification_status: string
         }
+        ComputedFields: never
         Insert: {
           authorized_person?: string | null
           country: string
@@ -261,6 +306,7 @@ export type Database = {
           id: string
           uploaded_by: string
         }
+        ComputedFields: never
         Insert: {
           category?: string
           created_at?: string
@@ -298,6 +344,7 @@ export type Database = {
           note: string | null
           title: string
         }
+        ComputedFields: never
         Insert: {
           actor_id?: string | null
           created_at?: string
@@ -324,6 +371,91 @@ export type Database = {
           },
         ]
       }
+      deal_links: {
+        Row: {
+          acceptance_criteria: string
+          active: boolean
+          amount: number
+          auto_release: boolean
+          cancellation_conditions: string
+          code: string
+          created_at: string
+          currency: string
+          deal_type: string
+          delivery_days: number
+          description: string
+          expires_at: string | null
+          fee_payer: string
+          id: string
+          inspection_days: number
+          max_uses: number | null
+          owner_id: string
+          quantity: number
+          refund_conditions: string
+          shipping_required: boolean
+          shipping_responsibility: string
+          supplier_country: string | null
+          title: string
+          updated_at: string
+          uses: number
+        }
+        ComputedFields: never
+        Insert: {
+          acceptance_criteria?: string
+          active?: boolean
+          amount: number
+          auto_release?: boolean
+          cancellation_conditions?: string
+          code: string
+          created_at?: string
+          currency: string
+          deal_type: string
+          delivery_days?: number
+          description?: string
+          expires_at?: string | null
+          fee_payer?: string
+          id?: string
+          inspection_days?: number
+          max_uses?: number | null
+          owner_id: string
+          quantity?: number
+          refund_conditions?: string
+          shipping_required?: boolean
+          shipping_responsibility?: string
+          supplier_country?: string | null
+          title: string
+          updated_at?: string
+          uses?: number
+        }
+        Update: {
+          acceptance_criteria?: string
+          active?: boolean
+          amount?: number
+          auto_release?: boolean
+          cancellation_conditions?: string
+          code?: string
+          created_at?: string
+          currency?: string
+          deal_type?: string
+          delivery_days?: number
+          description?: string
+          expires_at?: string | null
+          fee_payer?: string
+          id?: string
+          inspection_days?: number
+          max_uses?: number | null
+          owner_id?: string
+          quantity?: number
+          refund_conditions?: string
+          shipping_required?: boolean
+          shipping_responsibility?: string
+          supplier_country?: string | null
+          title?: string
+          updated_at?: string
+          uses?: number
+        }
+        Relationships: []
+      }
       deal_messages: {
         Row: {
           author_id: string | null
@@ -334,6 +466,7 @@ export type Database = {
           deal_id: string
           id: string
         }
+        ComputedFields: never
         Insert: {
           author_id?: string | null
           author_kind?: string
@@ -388,6 +521,7 @@ export type Database = {
           updated_at: string
           vat: number
         }
+        ComputedFields: never
         Insert: {
           amount: number
           approved_at?: string | null
@@ -459,6 +593,7 @@ export type Database = {
           release_tx_id: string | null
           role: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           beneficiary_id: string
@@ -514,6 +649,7 @@ export type Database = {
           score: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           comment?: string | null
           created_at?: string
@@ -544,6 +680,39 @@ export type Database = {
           },
         ]
       }
+      deal_routes: {
+        Row: {
+          deal_id: string
+          locked_at: string
+          provider: string
+          reasons: Json | null
+          rule_version: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          deal_id: string
+          locked_at?: string
+          provider: string
+          reasons?: Json | null
+          rule_version?: string | null
+        }
+        Update: {
+          deal_id?: string
+          locked_at?: string
+          provider?: string
+          reasons?: Json | null
+          rule_version?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "deal_routes_deal_id_fkey"
+            columns: ["deal_id"]
+            isOneToOne: true
+            referencedRelation: "deals"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       deal_term_versions: {
         Row: {
           accepted_at: string | null
@@ -553,9 +722,10 @@ export type Database = {
           deal_id: string
           id: string
           note: string | null
-          snapshot: Json
+          snapshot: NonNullable<Json>
           version: number
         }
+        ComputedFields: never
         Insert: {
           accepted_at?: string | null
           accepted_by?: string | null
@@ -564,7 +734,7 @@ export type Database = {
           deal_id: string
           id?: string
           note?: string | null
-          snapshot: Json
+          snapshot: NonNullable<Json>
           version: number
         }
         Update: {
@@ -575,7 +745,7 @@ export type Database = {
           deal_id?: string
           id?: string
           note?: string | null
-          snapshot?: Json
+          snapshot?: NonNullable<Json>
           version?: number
         }
         Relationships: [
@@ -587,18 +757,6 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
-      }
-      deal_routes: {
-        Row: { deal_id: string; locked_at: string; provider: string; reasons: Json | null; rule_version: string | null }
-        Insert: { deal_id: string; locked_at?: string; provider: string; reasons?: Json | null; rule_version?: string | null }
-        Update: { deal_id?: string; locked_at?: string; provider?: string; reasons?: Json | null; rule_version?: string | null }
-        Relationships: []
-      }
-      fx_quote_routes: {
-        Row: { created_at: string; deal_id: string; fx_quote_id: string; provider: string; reasons: Json | null; rule_version: string | null }
-        Insert: { created_at?: string; deal_id: string; fx_quote_id: string; provider: string; reasons?: Json | null; rule_version?: string | null }
-        Update: { created_at?: string; deal_id?: string; fx_quote_id?: string; provider?: string; reasons?: Json | null; rule_version?: string | null }
-        Relationships: []
       }
       deal_transactions: {
         Row: {
@@ -624,6 +782,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           auction_dispute_id?: string | null
@@ -729,6 +888,7 @@ export type Database = {
           created_at: string
           created_by: string
           currency: string
+          deal_link_id: string | null
           deal_type: Database["public"]["Enums"]["deal_type"]
           defects_liability_days: number
           delivered_at: string | null
@@ -749,6 +909,11 @@ export type Database = {
           id: string
           inspection_days: number
           invite_token: string
+          partner_id: string | null
+          partner_metadata: Json | null
+          partner_mode: string | null
+          partner_reference: string | null
+          partner_return_url: string | null
           payment_deadline_at: string | null
           quantity: number
           ref: string
@@ -778,7 +943,9 @@ export type Database = {
           title: string
           unit_price: number | null
           updated_at: string
+          partner_deal_snapshot: Json | null
         }
+        ComputedFields: "partner_deal_snapshot"
         Insert: {
           acceptance_criteria?: string | null
           amount: number
@@ -792,6 +959,7 @@ export type Database = {
           created_at?: string
           created_by: string
           currency?: string
+          deal_link_id?: string | null
           deal_type?: Database["public"]["Enums"]["deal_type"]
           defects_liability_days?: number
           delivered_at?: string | null
@@ -812,6 +980,11 @@ export type Database = {
           id?: string
           inspection_days?: number
           invite_token?: string
+          partner_id?: string | null
+          partner_metadata?: Json | null
+          partner_mode?: string | null
+          partner_reference?: string | null
+          partner_return_url?: string | null
           payment_deadline_at?: string | null
           quantity?: number
           ref?: string
@@ -855,6 +1028,7 @@ export type Database = {
           created_at?: string
           created_by?: string
           currency?: string
+          deal_link_id?: string | null
           deal_type?: Database["public"]["Enums"]["deal_type"]
           defects_liability_days?: number
           delivered_at?: string | null
@@ -875,6 +1049,11 @@ export type Database = {
           id?: string
           inspection_days?: number
           invite_token?: string
+          partner_id?: string | null
+          partner_metadata?: Json | null
+          partner_mode?: string | null
+          partner_reference?: string | null
+          partner_return_url?: string | null
           payment_deadline_at?: string | null
           quantity?: number
           ref?: string
@@ -913,6 +1092,20 @@ export type Database = {
             referencedRelation: "auction_lots"
             referencedColumns: ["id"]
           },
+          {
+            foreignKeyName: "deals_deal_link_id_fkey"
+            columns: ["deal_link_id"]
+            isOneToOne: false
+            referencedRelation: "deal_links"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "deals_partner_id_fkey"
+            columns: ["partner_id"]
+            isOneToOne: false
+            referencedRelation: "partner_accounts"
+            referencedColumns: ["id"]
+          },
         ]
       }
       dispute_evidence: {
@@ -925,6 +1118,7 @@ export type Database = {
           note: string | null
           uploaded_by: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           dispute_id: string
@@ -979,6 +1173,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           buyer_percent?: number | null
           created_at?: string
@@ -1054,6 +1249,7 @@ export type Database = {
           sort_order: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount_from?: number
           amount_to?: number | null
@@ -1098,6 +1294,7 @@ export type Database = {
           set_by: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           ciphertext: string
           environment: string
@@ -1133,17 +1330,18 @@ export type Database = {
           id: string
           idempotency_key: string
           kind: string
-          payload: Json
+          payload: NonNullable<Json>
           reason: string
           subject_id: string
         }
+        ComputedFields: never
         Insert: {
           actor_id: string
           created_at?: string
           id?: string
           idempotency_key: string
           kind: string
-          payload?: Json
+          payload?: NonNullable<Json>
           reason: string
           subject_id: string
         }
@@ -1153,11 +1351,47 @@ export type Database = {
           id?: string
           idempotency_key?: string
           kind?: string
-          payload?: Json
+          payload?: NonNullable<Json>
           reason?: string
           subject_id?: string
         }
         Relationships: []
+      }
+      fx_quote_routes: {
+        Row: {
+          created_at: string
+          deal_id: string
+          fx_quote_id: string
+          provider: string
+          reasons: Json | null
+          rule_version: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          deal_id: string
+          fx_quote_id: string
+          provider: string
+          reasons?: Json | null
+          rule_version?: string | null
+        }
+        Update: {
+          created_at?: string
+          deal_id?: string
+          fx_quote_id?: string
+          provider?: string
+          reasons?: Json | null
+          rule_version?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "fx_quote_routes_fx_quote_id_fkey"
+            columns: ["fx_quote_id"]
+            isOneToOne: true
+            referencedRelation: "fx_quotes"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       fx_quotes: {
         Row: {
@@ -1180,6 +1414,7 @@ export type Database = {
           used_at: string | null
           vat: number
         }
+        ComputedFields: never
         Insert: {
           breakdown?: Json | null
           created_at?: string
@@ -1241,6 +1476,7 @@ export type Database = {
           updated_at: string
           updated_by: string | null
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           code: string
@@ -1276,6 +1512,7 @@ export type Database = {
           notice_version: string
           role: string
         }
+        ComputedFields: never
         Insert: {
           company?: string | null
           consent_at: string
@@ -1316,6 +1553,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           doc_type?: string
@@ -1356,6 +1594,7 @@ export type Database = {
           reference: string | null
           transaction_id: string | null
         }
+        ComputedFields: never
         Insert: {
           account: string
           created_at?: string
@@ -1416,6 +1655,7 @@ export type Database = {
           status: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           deadline_at?: string | null
           deal_id?: string | null
@@ -1470,6 +1710,7 @@ export type Database = {
           title: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           body?: string | null
           created_at?: string
@@ -1500,6 +1741,231 @@ export type Database = {
           },
         ]
       }
+      partner_accounts: {
+        Row: {
+          created_at: string
+          id: string
+          name: string
+          owner_id: string
+          status: string
+          updated_at: string
+          webhook_secret: string | null
+          webhook_url: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          name: string
+          owner_id: string
+          status?: string
+          updated_at?: string
+          webhook_secret?: string | null
+          webhook_url?: string | null
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          name?: string
+          owner_id?: string
+          status?: string
+          updated_at?: string
+          webhook_secret?: string | null
+          webhook_url?: string | null
+        }
+        Relationships: []
+      }
+      partner_api_keys: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          id: string
+          key_hash: string
+          label: string | null
+          last_used_at: string | null
+          mode: string
+          partner_id: string
+          prefix: string
+          revoked_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          key_hash: string
+          label?: string | null
+          last_used_at?: string | null
+          mode?: string
+          partner_id: string
+          prefix: string
+          revoked_at?: string | null
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          key_hash?: string
+          label?: string | null
+          last_used_at?: string | null
+          mode?: string
+          partner_id?: string
+          prefix?: string
+          revoked_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "partner_api_keys_partner_id_fkey"
+            columns: ["partner_id"]
+            isOneToOne: false
+            referencedRelation: "partner_accounts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      partner_idempotency: {
+        Row: {
+          created_at: string
+          idem_key: string
+          partner_id: string
+          request_hash: string
+          response: NonNullable<Json>
+          status: number
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          idem_key: string
+          partner_id: string
+          request_hash: string
+          response: NonNullable<Json>
+          status: number
+        }
+        Update: {
+          created_at?: string
+          idem_key?: string
+          partner_id?: string
+          request_hash?: string
+          response?: NonNullable<Json>
+          status?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "partner_idempotency_partner_id_fkey"
+            columns: ["partner_id"]
+            isOneToOne: false
+            referencedRelation: "partner_accounts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      partner_request_log: {
+        Row: {
+          created_at: string
+          id: number
+          key_id: string | null
+          method: string
+          partner_id: string
+          path: string
+          status: number
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: number
+          key_id?: string | null
+          method: string
+          partner_id: string
+          path: string
+          status: number
+        }
+        Update: {
+          created_at?: string
+          id?: number
+          key_id?: string | null
+          method?: string
+          partner_id?: string
+          path?: string
+          status?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "partner_request_log_key_id_fkey"
+            columns: ["key_id"]
+            isOneToOne: false
+            referencedRelation: "partner_api_keys"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "partner_request_log_partner_id_fkey"
+            columns: ["partner_id"]
+            isOneToOne: false
+            referencedRelation: "partner_accounts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      partner_webhook_events: {
+        Row: {
+          attempts: number
+          created_at: string
+          deal_id: string | null
+          delivered_at: string | null
+          id: string
+          last_error: string | null
+          last_status: number | null
+          next_attempt_at: string
+          partner_id: string
+          payload: NonNullable<Json>
+          status: string
+          type: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempts?: number
+          created_at?: string
+          deal_id?: string | null
+          delivered_at?: string | null
+          id?: string
+          last_error?: string | null
+          last_status?: number | null
+          next_attempt_at?: string
+          partner_id: string
+          payload: NonNullable<Json>
+          status?: string
+          type: string
+        }
+        Update: {
+          attempts?: number
+          created_at?: string
+          deal_id?: string | null
+          delivered_at?: string | null
+          id?: string
+          last_error?: string | null
+          last_status?: number | null
+          next_attempt_at?: string
+          partner_id?: string
+          payload?: NonNullable<Json>
+          status?: string
+          type?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "partner_webhook_events_deal_id_fkey"
+            columns: ["deal_id"]
+            isOneToOne: false
+            referencedRelation: "deals"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "partner_webhook_events_partner_id_fkey"
+            columns: ["partner_id"]
+            isOneToOne: false
+            referencedRelation: "partner_accounts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       payout_accounts: {
         Row: {
           account_name: string
@@ -1512,6 +1978,7 @@ export type Database = {
           user_id: string
           verified: boolean
         }
+        ComputedFields: never
         Insert: {
           account_name: string
           bank_name: string
@@ -1549,6 +2016,7 @@ export type Database = {
           routing_mode: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           auctions_enabled?: boolean
           cross_provider_settlement?: boolean
@@ -1593,7 +2061,10 @@ export type Database = {
           phone: string | null
           updated_at: string
           verification_status: string
+          whatsapp_opt_in: boolean
+          whatsapp_opt_in_at: string | null
         }
+        ComputedFields: never
         Insert: {
           account_state?: string
           account_type?: string
@@ -1611,6 +2082,8 @@ export type Database = {
           phone?: string | null
           updated_at?: string
           verification_status?: string
+          whatsapp_opt_in?: boolean
+          whatsapp_opt_in_at?: string | null
         }
         Update: {
           account_state?: string
@@ -1629,6 +2102,8 @@ export type Database = {
           phone?: string | null
           updated_at?: string
           verification_status?: string
+          whatsapp_opt_in?: boolean
+          whatsapp_opt_in_at?: string | null
         }
         Relationships: []
       }
@@ -1636,17 +2111,18 @@ export type Database = {
         Row: {
           created_at: string
           deal_id: string | null
-          factors: Json
+          factors: NonNullable<Json>
           id: string
           level: string
           note: string | null
           status: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           deal_id?: string | null
-          factors?: Json
+          factors?: NonNullable<Json>
           id?: string
           level: string
           note?: string | null
@@ -1656,7 +2132,7 @@ export type Database = {
         Update: {
           created_at?: string
           deal_id?: string | null
-          factors?: Json
+          factors?: NonNullable<Json>
           id?: string
           level?: string
           note?: string | null
@@ -1685,6 +2161,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           assignee_id?: string | null
           created_at?: string
@@ -1723,7 +2200,7 @@ export type Database = {
           heard_of: string[]
           id: string
           lang: string
-          other_answers: Json
+          other_answers: NonNullable<Json>
           pilot_email: string | null
           problems: string[]
           respondent: string
@@ -1731,6 +2208,7 @@ export type Database = {
           unknown_party: string
           would_use: string
         }
+        ComputedFields: never
         Insert: {
           channel?: string[]
           comment?: string
@@ -1744,7 +2222,7 @@ export type Database = {
           heard_of?: string[]
           id?: string
           lang?: string
-          other_answers?: Json
+          other_answers?: NonNullable<Json>
           pilot_email?: string | null
           problems?: string[]
           respondent: string
@@ -1765,7 +2243,7 @@ export type Database = {
           heard_of?: string[]
           id?: string
           lang?: string
-          other_answers?: Json
+          other_answers?: NonNullable<Json>
           pilot_email?: string | null
           problems?: string[]
           respondent?: string
@@ -1789,6 +2267,7 @@ export type Database = {
           vat: number
           vat_rate: number
         }
+        ComputedFields: never
         Insert: {
           currency?: string
           deal_id: string
@@ -1839,6 +2318,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1860,6 +2340,7 @@ export type Database = {
           rate: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           country_code: string
           provisional?: boolean
@@ -1871,6 +2352,55 @@ export type Database = {
           provisional?: boolean
           rate?: number
           updated_at?: string
+        }
+        Relationships: []
+      }
+      whatsapp_outbox: {
+        Row: {
+          body: string
+          created_at: string
+          deal_id: string | null
+          error: string | null
+          event: string
+          id: string
+          params: NonNullable<Json>
+          phone_last4: string | null
+          provider_message_id: string | null
+          sent_at: string | null
+          status: string
+          template: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          body: string
+          created_at?: string
+          deal_id?: string | null
+          error?: string | null
+          event: string
+          id?: string
+          params?: NonNullable<Json>
+          phone_last4?: string | null
+          provider_message_id?: string | null
+          sent_at?: string | null
+          status: string
+          template?: string | null
+          user_id: string
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          deal_id?: string | null
+          error?: string | null
+          event?: string
+          id?: string
+          params?: NonNullable<Json>
+          phone_last4?: string | null
+          provider_message_id?: string | null
+          sent_at?: string | null
+          status?: string
+          template?: string | null
+          user_id?: string
         }
         Relationships: []
       }
@@ -1901,6 +2431,7 @@ export type Database = {
           status: string | null
           updated_at: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "deal_transactions_deal_id_fkey"
@@ -1978,8 +2509,8 @@ export type Database = {
         Args: { _buyer: string; _deal: string }
         Returns: Json
       }
-      demo_quiet: { Args: never; Returns: boolean }
-      demo_reset_active: { Args: never; Returns: boolean }
+      demo_quiet: { Args: Record<PropertyKey, never>; Returns: boolean }
+      demo_reset_active: { Args: Record<PropertyKey, never>; Returns: boolean }
       finance_append_record: {
         Args: {
           _actor: string
@@ -1999,6 +2530,19 @@ export type Database = {
         Returns: boolean
       }
       iban_is_valid: { Args: { _iban: string }; Returns: boolean }
+      partner_deal_snapshot: {
+        Args: {
+          d: Omit<
+            Database["public"]["Tables"]["deals"]["Row"],
+            Database["public"]["Tables"]["deals"]["ComputedFields"]
+          >
+        }
+        Returns: Json
+      }
+      partner_emit: {
+        Args: { _data: Json; _deal: string; _partner: string; _type: string }
+        Returns: undefined
+      }
       record_auction_winner: {
         Args: { _actor: string; _bidders: Json; _lot: string }
         Returns: Json
@@ -2014,7 +2558,7 @@ export type Database = {
         Returns: string
       }
       reset_demo_data: { Args: { _actor: string }; Returns: Json }
-      run_auto_release: { Args: never; Returns: number }
+      run_auto_release: { Args: Record<PropertyKey, never>; Returns: number }
       staff_account_state: {
         Args: { _actor: string; _reason: string; _state: string; _user: string }
         Returns: undefined
@@ -2076,7 +2620,10 @@ export type Database = {
         }
         Returns: undefined
       }
-      sweep_auction_deadlines: { Args: never; Returns: Json }
+      sweep_auction_deadlines: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
     }
     Enums: {
       app_role:
