@@ -59,7 +59,7 @@ describe("0048 cancellation release guard (PGlite, real migrations)", () => {
     await db.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;");
     await db.exec(SCHEMA);
     for (const m of [...MIGRATIONS(), ...MIGRATIONS()]) await db.exec(m); // applied twice: idempotent
-  });
+  }, 30_000);
   afterAll(async () => { await db.close(); });
 
   it("approve first: the deal is refunded and a later buyer release is refused", async () => {

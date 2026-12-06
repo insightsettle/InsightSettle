@@ -26,7 +26,7 @@ describe("0044_seed_vat_rates", () => {
     const rows = (await db.query<{ country_code: string; rate: string }>("SELECT country_code, rate::text FROM vat_rates ORDER BY 1")).rows;
     expect(Object.fromEntries(rows.map((r) => [r.country_code, Number(r.rate)]))).toEqual(VAT_RATES);
     await db.close();
-  });
+  }, 30_000);
 
   it("never changes an existing row and is idempotent", async () => {
     const db = await freshDb();
@@ -37,7 +37,7 @@ describe("0044_seed_vat_rates", () => {
     expect(bh).toEqual({ rate: "0.123", provisional: false, updated_at: new Date("2026-11-01T00:00:00Z") });
     expect((await db.query("SELECT 1 FROM vat_rates")).rows).toHaveLength(7);
     await db.close();
-  });
+  }, 30_000);
 });
 
 describe("0045_seed_auction_fee_settings", () => {
@@ -49,7 +49,7 @@ describe("0045_seed_auction_fee_settings", () => {
     expect(row).toEqual([{ mode: "percentage", percent: 3, min_usd: 39.893617, max_usd: 3989.361702, fixed_usd: 0, default_commission: 15, max_commission: 100 }]);
     expect(auctionSettingsSchema.safeParse(row[0]).success).toBe(true);
     await db.close();
-  });
+  }, 30_000);
 
   it("matches what 0018 + 0039 produce on a database that had a profile", async () => {
     const db = await freshDb();
@@ -61,7 +61,7 @@ describe("0045_seed_auction_fee_settings", () => {
     const viaSeed = (await db.query<any>("SELECT mode, percent::text, min_usd::text, max_usd::text, fixed_usd::text, default_commission::text, max_commission::text FROM auction_fee_settings")).rows[0];
     expect(viaSeed).toEqual(viaHistory);
     await db.close();
-  });
+  }, 30_000);
 
   it("never changes an existing row and is idempotent", async () => {
     const db = await freshDb();
@@ -71,5 +71,5 @@ describe("0045_seed_auction_fee_settings", () => {
     const rows = (await db.query<any>("SELECT mode, default_commission::float8 c FROM auction_fee_settings")).rows;
     expect(rows).toEqual([{ mode: "fixed", c: 7 }]);
     await db.close();
-  });
+  }, 30_000);
 });

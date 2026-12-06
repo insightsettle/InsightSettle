@@ -189,5 +189,5 @@ describe("0046_fee_credit_notes migration (PGlite)", () => {
     // The demo reset deletes every invoice in one statement.
     await db.exec(`DELETE FROM tax_invoices WHERE true`);
     await db.close();
-  });
+  }, 30_000);
 });

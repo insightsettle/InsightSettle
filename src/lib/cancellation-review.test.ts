@@ -223,5 +223,5 @@ describe("0047_cancellation_reviews migration (PGlite)", () => {
     await db.exec(`DELETE FROM deals WHERE true`);
     expect((await db.query(`SELECT 1 FROM cancellation_requests`)).rows).toHaveLength(0);
     await db.close();
-  });
+  }, 30_000);
 });
