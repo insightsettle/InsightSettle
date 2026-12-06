@@ -1,5 +1,6 @@
 import { disputeSplit, fundingLedger, releaseLedger, type FeeBreakdown, type PayInQuote } from "@/lib/fees";
 import { roundMoney } from "@/lib/money";
+import { TEST_CARD_REF_PREFIX } from "@/lib/test-card";
 
 async function lockedPricing(admin: any, dealId: string): Promise<{ breakdown: FeeBreakdown; payIn: PayInQuote } | null> {
   const { data: fund } = await admin
@@ -82,6 +83,7 @@ async function writeLedgerAndInvoice(admin: any, tx: any, ref: string) {
 }
 
 export const SIMULATED_CONFIRMATION = "Confirmed by the payment provider (simulated)";
+export const TEST_CARD_CONFIRMATION = "Card payment confirmed by the payment provider (test mode). No real money moves.";
 
 type SettleInput = {
   transactionId: string;
@@ -89,6 +91,8 @@ type SettleInput = {
   providerRef?: string | null | undefined;
   reason?: string | null | undefined;
   actorId: string | null;
+  /** Set only for a sandbox card payment that the server verified at the provider: labelled "test mode", not "simulated". */
+  testCard?: boolean | undefined;
 };
 
 /** The one settlement path: used by staff (connected provider) and by the simulated provider. */
@@ -182,7 +186,7 @@ export async function settleTransactionCore(admin: any, notify: any, data: Settl
       : tx.kind === "funding" ? "Funding" : tx.kind === "release" ? "Payout" : "Refund";
   const simulated = data.actorId === null && data.outcome === "succeeded";
   const label = simulated
-    ? SIMULATED_CONFIRMATION
+    ? (data.testCard ? `${tx.kind === "funding" ? (tx.milestone_id ? "Milestone funding" : "Funding") : kindLabel} confirmed by the payment provider (test mode)` : SIMULATED_CONFIRMATION)
     : data.outcome === "succeeded"
       ? `${kindLabel} confirmed by the payment provider`
       : `${kindLabel} failed`;
@@ -229,14 +233,55 @@ export async function simulateProviderConfirm(admin: any, notify: any, transacti
   return n;
 }
 
-/** Sweeps simulated transactions left processing (e.g. created by the auto-release job). */
+/**
+ * A sandbox card payment verified server-side at the provider confirms its funding here (not through the simulation),
+ * with a neutral reference and a "test mode" label. Same settlement path, ledger and invoice as every other funding.
+ */
+export async function confirmVerifiedTestPayment(admin: any, notify: any, transactionIds: string[]) {
+  let n = 0;
+  for (const id of transactionIds) {
+    await settleTransactionCore(admin, notify, {
+      transactionId: id,
+      outcome: "succeeded",
+      providerRef: `${TEST_CARD_REF_PREFIX}${String(id).replace(/-/g, "").slice(0, 8).toUpperCase()}`,
+      reason: TEST_CARD_CONFIRMATION,
+      actorId: null,
+      testCard: true,
+    });
+    n += 1;
+  }
+  return n;
+}
+
+/**
+ * Sweeps simulated transactions left processing (e.g. created by the auto-release job).
+ * A funding row that belongs to a sandbox card payment (a provider payment exists for its quote or its id) is skipped:
+ * the card payment's own retry confirms it with test-mode labels, never as "simulated".
+ */
 export async function sweepSimulatedTransactions(admin: any, notify: any) {
   const { data } = await admin
     .from("deal_transactions")
-    .select("id")
+    .select("id, kind, fx_quote_id")
     .eq("provider", "manual")
     .in("status", ["pending", "processing"])
     .lt("created_at", new Date(Date.now() - 10_000).toISOString())
     .limit(20);
-  return simulateProviderConfirm(admin, notify, (data ?? []).map((r: any) => r.id), 0);
+  const rows = (data ?? []) as { id: string; kind: string; fx_quote_id: string | null }[];
+  const funding = rows.filter((r) => r.kind === "funding");
+  let card = new Set<string>();
+  if (funding.length) {
+    const quoteIds = funding.map((r) => r.fx_quote_id).filter((q): q is string => !!q);
+    const [byQuote, byTx] = await Promise.all([
+      quoteIds.length ? admin.from("provider_payments").select("fx_quote_id").in("fx_quote_id", quoteIds) : { data: [], error: null },
+      admin.from("provider_payments").select("transaction_id").in("transaction_id", funding.map((r) => r.id)),
+    ]);
+    // If the check cannot be made, confirm no funding rows this round rather than risk a wrong label.
+    if (byQuote.error || byTx.error) card = new Set(funding.map((r) => r.id));
+    else {
+      const quotes = new Set((byQuote.data ?? []).map((p: any) => p.fx_quote_id));
+      const txs = new Set((byTx.data ?? []).map((p: any) => p.transaction_id));
+      card = new Set(funding.filter((r) => (r.fx_quote_id && quotes.has(r.fx_quote_id)) || txs.has(r.id)).map((r) => r.id));
+    }
+  }
+  return simulateProviderConfirm(admin, notify, rows.filter((r) => !card.has(r.id)).map((r) => r.id), 0);
 }

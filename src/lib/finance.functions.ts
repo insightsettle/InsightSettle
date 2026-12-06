@@ -6,6 +6,7 @@ import { parseStatement, reconcile } from './finance/reconciliation';
 import { simulateRouting } from './finance/routing';
 import { summarize } from './finance/summary';
 import { minor } from './finance/money';
+import { isTestCardRef, neutralOperationalStatus } from './test-card';
 const reason = z.string().trim().min(3).max(2000);
 const currency = z.enum(['SAR','BHD','KWD','OMR','AED','QAR','USD']);
 const amount = z.string().regex(/^\d+(\.\d{1,3})?$/).max(22);
@@ -14,7 +15,10 @@ export type FinanceTransaction = { id:string; deal_id:string; deal_ref:string; b
 export type FinanceRecord = { id:string;actor_id:string;kind:string;subject_id:string;payload:any;reason:string;created_at:string };
 async function checked(query: PromiseLike<any>) { const r = await query; if (r.error) throw new Error(r.error.message); return r.data; }
 async function staff(context:any, capability:'read'|'finance'|'admin'='read') { const { requireStaffAccess } = await import('./staff-auth.server'); return requireStaffAccess(context,capability); }
+const PROPOSAL_KINDS=new Set(['provider_proposal','routing_proposal','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal']);
 async function append(db:any, context:any, kind:string, subject:string, payload:any, why:string, key:string) {
+  // Every proposal path goes through here: a proposer's staff access must be at least 24 hours old.
+  if(PROPOSAL_KINDS.has(kind)){ const { assertEstablishedProposer } = await import('./approver-independence.server'); await assertEstablishedProposer(db,context.userId); }
   return checked(db.rpc('finance_append_record',{_actor:context.userId,_kind:kind,_subject:subject,_payload:payload,_reason:why,_key:key}));
 }
 export const financeList = createServerFn({method:'GET'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({query:z.string().max(100).default(''),currency:z.string().default(''),provider:z.string().default(''),status:z.string().default(''),from:z.string().datetime(),to:z.string().datetime(),page:z.number().int().min(0).default(0)}).parse(i)).handler(async({context,data})=>{
@@ -23,11 +27,12 @@ export const financeList = createServerFn({method:'GET'}).middleware([requireSup
   const search=data.query.replace(/[^a-zA-Z0-9-]/g,'');if(search)q=q.or(`deal_ref.ilike.%${search}%,provider_ref.ilike.%${search}%`);
   const r=await q.range(data.page*50,data.page*50+49);if(r.error)throw new Error(r.error.message);
   const records=await checked(db.from('finance_records').select('*').order('created_at',{ascending:false}).limit(200));
-  const summary=summarize(r.data as FinanceTransaction[]);
-  return {transactions:r.data as FinanceTransaction[],count:r.count??0,records:records as FinanceRecord[],summary,providers,actorId:context.userId};
+  const transactions=(r.data as FinanceTransaction[]).map(neutralOperationalStatus);
+  const summary=summarize(transactions);
+  return {transactions,count:r.count??0,records:records as FinanceRecord[],summary,providers,actorId:context.userId};
 });
 export const financeDetail = createServerFn({method:'GET'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({id:z.string().uuid()}).parse(i)).handler(async({context,data})=>{
-  const db=await staff(context);const t=await checked(db.from('finance_transactions').select('*').eq('id',data.id).single()) as FinanceTransaction;
+  const db=await staff(context);const t=neutralOperationalStatus(await checked(db.from('finance_transactions').select('*').eq('id',data.id).single()) as FinanceTransaction);
   const [events,ledger,invoices,history,audit,disputes]=await Promise.all([
     checked(db.from('deal_events').select('id,title,note,created_at').eq('deal_id',t.deal_id).order('created_at')),
     checked(db.from('ledger_entries').select('id,account,debit,credit,currency,reference,created_at').eq('deal_id',t.deal_id).order('created_at')),
@@ -36,7 +41,7 @@ export const financeDetail = createServerFn({method:'GET'}).middleware([requireS
     checked(db.from('audit_logs').select('id,action,created_at').eq('entity_id',t.deal_id).order('created_at').limit(100)),
     checked(db.from('disputes').select('id,status,reason,outcome,response_deadline,evidence_deadline,resolution_deadline').eq('deal_id',t.deal_id)),
   ]);
-  return {transaction:t,events:events as any[],ledger:ledger as any[],invoices:invoices as any[],history:history as FinanceTransaction[],audit:audit as any[],disputes:disputes as any[],providerStatus:t.provider==='manual'?await simulatedAdapter.retrieveStatus(t):null};
+  return {transaction:t,events:events as any[],ledger:ledger as any[],invoices:invoices as any[],history:(history as FinanceTransaction[]).map(neutralOperationalStatus),audit:audit as any[],disputes:disputes as any[],providerStatus:t.provider==='manual'&&!isTestCardRef(t.provider_ref)?await simulatedAdapter.retrieveStatus(t):null};
 });
 export const financeProposal = createServerFn({method:'POST'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({kind:z.enum(['provider_proposal','routing_proposal']),provider:z.enum(['manual','afs','tap','lite','geidea']),enabled:z.boolean(),rule:ruleSchema.optional(),reason,key:z.string().uuid()}).parse(i)).handler(async({context,data})=>{
   const db=await staff(context,'admin');
@@ -47,7 +52,9 @@ export const financeProposal = createServerFn({method:'POST'}).middleware([requi
 });
 export const financeApprove = createServerFn({method:'POST'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({id:z.string().uuid(),reason,key:z.string().uuid()}).parse(i)).handler(async({context,data})=>{
   const db=await staff(context,'admin');
-  const proposal=await checked(db.from('finance_records').select('kind,payload').eq('id',data.id).maybeSingle());
+  const proposal=await checked(db.from('finance_records').select('kind,payload,actor_id,created_at').eq('id',data.id).maybeSingle());
+  // Independent approver: not the proposer, access at least 24h older than the proposal, no grant in its chain by the proposer.
+  if(proposal){ const { assertIndependentApprover } = await import('./approver-independence.server'); await assertIndependentApprover(db,proposal.actor_id,context.userId,proposal.created_at); }
   if(proposal?.kind==='provider_profile_proposal'&&proposal.payload?.profile?.status==='archived'){
     const blockers=await archiveCheck(db,String(proposal.payload.provider));
     if(blockers.length)throw new Error(`Archive blocked: ${blockers.join('; ')}`);
@@ -77,7 +84,7 @@ export const financeResolve = createServerFn({method:'POST'}).middleware([requir
 export const financeExport = createServerFn({method:'POST'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({from:z.string().datetime(),to:z.string().datetime(),reason,key:z.string().uuid()}).parse(i)).handler(async({context,data})=>{
   const db=await staff(context,'finance');const rows=await checked(db.from('finance_transactions').select('*').gte('created_at',data.from).lt('created_at',data.to).order('created_at').limit(5001));
   if(rows.length>5000)throw new Error('Narrow the period to at most 5000 transactions');
-  await append(db,context,'export','transactions',{environment:'sandbox',from:data.from,to:data.to,count:rows.length},data.reason,data.key);return rows as FinanceTransaction[];
+  await append(db,context,'export','transactions',{environment:'sandbox',from:data.from,to:data.to,count:rows.length},data.reason,data.key);return (rows as FinanceTransaction[]).map(neutralOperationalStatus);
 });
 export const financeQueue = createServerFn({method:'GET'}).middleware([requireSupabaseAuth]).handler(async({context})=>{
   const db=await staff(context);return checked(db.from('disputes').select('id,deal_id,reason,status,outcome,created_at,response_deadline,evidence_deadline,resolution_deadline,deals(ref,currency)').order('created_at',{ascending:false}).limit(100)) as Promise<any[]>;

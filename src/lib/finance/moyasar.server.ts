@@ -3,7 +3,7 @@
  * and the bridge to the existing funding function. Never log keys, tokens or card data.
  */
 import { liveFlags } from './providers';
-import { MOYASAR_API, MOYASAR_CODE, assertTestSecret, keyState, processPayment, type KeyState, type MoyasarPayment, type PaymentDeps, type PaymentFields, type PaymentOutcome } from './moyasar';
+import { APPLYING_TAKEOVER_MS, MOYASAR_API, MOYASAR_CODE, assertTestSecret, keyState, processPayment, sweepUnappliedPayments, type KeyState, type MoyasarPayment, type PaymentDeps, type PaymentFields, type PaymentOutcome } from './moyasar';
 
 const env = (name: string) => { const v = process.env[name]?.trim(); return v ? v : undefined; };
 export function readMoyasarKeys() {
@@ -45,15 +45,15 @@ function store(admin: any): PaymentDeps['store'] {
   const mine = (q: any, id: string) => q.eq('provider', MOYASAR_CODE).eq('provider_payment_id', id);
   return {
     async get(id) {
-      const { data } = await mine(admin.from(TABLE).select('status,deal_id,transaction_id'), id).maybeSingle();
+      const { data } = await mine(admin.from(TABLE).select('status,deal_id,transaction_id,updated_at'), id).maybeSingle();
       return data ?? null;
     },
     async claim(id, f) {
       const ins = await admin.from(TABLE).insert(row(id, f));
       if (!ins.error) return true;
       if (String(ins.error.code) !== '23505') throw new Error(ins.error.message);
-      // Take over only a row nobody is applying (or one stuck for more than two minutes).
-      const stale = new Date(Date.now() - 120_000).toISOString();
+      // Take over only a row nobody is applying (or one stuck for longer than the takeover window).
+      const stale = new Date(Date.now() - APPLYING_TAKEOVER_MS).toISOString();
       const { data, error } = await mine(admin.from(TABLE).update(row(id, f)), id)
         .or(`status.in.(received,failed,rejected,needs_review),and(status.eq.applying,updated_at.lt.${stale})`).select('id');
       if (error) throw new Error(error.message);
@@ -78,7 +78,7 @@ function store(admin: any): PaymentDeps['store'] {
 }
 
 /** Callback and webhook both end here. Returns the outcome plus the deal reference for the redirect. */
-export async function handleMoyasarPayment(paymentId: string, source: 'callback' | 'webhook'): Promise<PaymentOutcome & { dealRef: string | null; method: string | null }> {
+export async function handleMoyasarPayment(paymentId: string, source: 'callback' | 'webhook' | 'sweep'): Promise<PaymentOutcome & { dealRef: string | null; method: string | null }> {
   const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
   const admin = supabaseAdmin as any;
   let method: string | null = null;
@@ -96,10 +96,11 @@ export async function handleMoyasarPayment(paymentId: string, source: 'callback'
       return { id: q.id, dealId: q.deal_id, buyerId: deal.buyer_id, total: q.total, currency: q.target_currency, milestoneId: q.breakdown?.milestone?.id ?? null, routeProvider: route?.provider ?? 'manual' };
     },
     store: store(admin),
-    async fund({ dealId, quoteId, buyerId }) {
+    async fund({ dealId, quoteId, buyerId, paymentCreatedAt }) {
       // The same funding function the simulated provider uses; the provider payment was verified above.
+      // paymentCreatedAt is the provider's verified creation time: the quote must have been valid then.
       const { fundDealCore } = await import('@/lib/deal-funding.server');
-      const r = await fundDealCore({ supabase: admin, userId: buyerId }, { dealId, quoteId }, { providerVerified: true });
+      const r = await fundDealCore({ supabase: admin, userId: buyerId }, { dealId, quoteId }, { providerVerified: true, paymentCreatedAt });
       return { ok: r.ok, message: r.message, transactionId: r.transactionId };
     },
     async alertStaff(dealId, title, body) {
@@ -113,4 +114,31 @@ export async function handleMoyasarPayment(paymentId: string, source: 'callback'
   let dealRef: string | null = null;
   if (out.dealId) { const { data } = await admin.from('deals').select('ref').eq('id', out.dealId).maybeSingle(); dealRef = data?.ref ?? null; }
   return { ...out, dealRef, method };
+}
+
+const ALERTED = 'unapplied_staff_alerted';
+/** Scheduled job hook: retries verified payments whose apply claim was abandoned, and alerts staff once if still unapplied. */
+export async function sweepStaleMoyasarPayments() {
+  if (readMoyasarKeys().state !== 'ready') return { checked: 0, applied: 0, alerted: 0 };
+  const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
+  const admin = supabaseAdmin as any;
+  return sweepUnappliedPayments({
+    async listStale(olderThan) {
+      const { data, error } = await admin.from(TABLE).select('provider_payment_id,deal_id,reason').eq('provider', MOYASAR_CODE)
+        .eq('status', 'applying').lt('updated_at', olderThan).order('updated_at').limit(10);
+      if (error) throw new Error(error.message);
+      return (data ?? []).map((r: any) => ({ paymentId: String(r.provider_payment_id), dealId: r.deal_id ?? null, alerted: r.reason === ALERTED }));
+    },
+    retry: (id) => handleMoyasarPayment(id, 'sweep'),
+    async markAlerted(id) {
+      // Only the reason changes: the claim's age (updated_at) is kept so the next callback, webhook or sweep can still take it over.
+      await admin.from(TABLE).update({ reason: ALERTED }).eq('provider', MOYASAR_CODE).eq('provider_payment_id', id).eq('status', 'applying');
+    },
+    async alertStaff(dealId, title, body) {
+      try {
+        const notify = await import('@/lib/notify.server');
+        await notify.notifyUsers(admin, { dealId, title, body, kind: 'payment', recipients: await notify.staffUserIds(admin) });
+      } catch { /* an alert must never break the job */ }
+    },
+  });
 }

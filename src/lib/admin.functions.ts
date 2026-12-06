@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { levelFromRoles, rolesForLevel, STAFF_LEVELS, STAFF_ROLE_NAMES } from "@/lib/staff-levels";
+import { levelFromRoles, STAFF_LEVELS, STAFF_ROLE_NAMES } from "@/lib/staff-levels";
 import { z } from "zod";
 
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -99,21 +99,19 @@ export const setStaffRole = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const admin = await assertStaff(context, "admin");
-    if (data.userId === context.userId && data.level !== "admin") throw new Error("You cannot lower your own access. Ask another admin.");
+    // Nobody changes their own level, in any direction (a self re-save could hide who granted the access).
+    if (data.userId === context.userId) throw new Error("You cannot change your own staff level. Ask another admin.");
     const { data: current, error: readError } = await admin.from("user_roles").select("user_id, role").in("role", [...STAFF_ROLE_NAMES]);
     if (readError) throw readError;
     const before = levelFromRoles((current ?? []).filter((r: any) => r.user_id === data.userId).map((r: any) => String(r.role)));
     const admins = new Set((current ?? []).filter((r: any) => r.role === "admin" || r.role === "super_admin").map((r: any) => r.user_id));
+    if ((before ?? "none") === data.level) throw new Error("This person already has that staff level. Nothing was changed.");
     if (before === "admin" && data.level !== "admin" && admins.size <= 1) throw new Error("At least one admin must remain.");
-    const { error: delError } = await admin.from("user_roles").delete().eq("user_id", data.userId).in("role", ["admin", "staff", "support", "finance", "compliance"]);
-    if (delError) throw delError;
-    const rows = rolesForLevel(data.level).map((role) => ({ user_id: data.userId, role: role as "admin" | "staff" | "support" | "finance" | "compliance" }));
-    if (rows.length) {
-      const { error } = await admin.from("user_roles").insert(rows);
-      if (error) throw error;
-    }
-    const { error: auditError } = await admin.rpc("staff_control_audit", { _actor: context.userId, _action: "STAFF_LEVEL", _entity: "user_roles", _id: data.userId, _old: { level: before ?? "none" }, _new: { level: data.level }, _reason: data.reason });
-    if (auditError) throw auditError;
+    const { writeStaffLevel } = await import("@/lib/staff-level.server");
+    await writeStaffLevel(admin, {
+      actorId: context.userId, userId: data.userId, level: data.level, reason: data.reason, before: before ?? "none",
+      currentRoles: (current ?? []).filter((r: any) => r.user_id === data.userId).map((r: any) => String(r.role)),
+    });
     return { ok: true, level: data.level };
   });
 

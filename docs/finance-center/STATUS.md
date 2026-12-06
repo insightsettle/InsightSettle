@@ -209,3 +209,33 @@ Run through the normal screens with fictional accounts. Nothing published.
 - The card form's stylesheet file (its file name contains the provider name) is linked in the page source of every page in the dev preview; not visible text.
 - Minimum fee makes a SAR 500 deal cost SAR 149.60 in fees (existing pricing, unchanged).
 - Still untested: refunds/voids, payouts, milestone payments, auction winner payment, 375px run of the paid flow, the published site.
+
+## Risk fixes after the sandbox test (6 Dec 2026, branch `fix/moyasar-sandbox-risks`)
+
+Code only; no migration, nothing applied to the hosted database, nothing published. Test mode only.
+
+| Risk | Fix |
+|---|---|
+| Four-eyes could be gamed: an admin promoted a demo account, approved their own proposal with it, then removed the role | `src/lib/approver-independence*.ts`, called by `financeApprove` (all finance_records approvals) and by the approval step of `resolveDisputeCase`. Refused when the approver is the proposer, when the approver's current admin/staff access was granted by the proposer (STAFF_LEVEL entries in `audit_logs`, written by `setStaffRole`), or when that access is less than 24 hours old (`user_roles.created_at` or the latest level change). Clear English/Arabic message. Roles added outside the app have no grant actor, so only the 24-hour rule applies to them. |
+| Webhook during an in-flight apply answered 200, so Moyasar never retried | `processing` now answers **503 `processing_retry`**. A claim in `applying` older than `APPLYING_TAKEOVER_MS` (2 minutes, unchanged) is taken over by the next callback or webhook and staff are alerted. The 10-minute auto-release job also retries stale claims and alerts staff once if one is still unapplied. A funding row left `processing` by the interrupted attempt is confirmed on the retry (same quote only). |
+| Paid at Moyasar before the quote expired, applied after → `needs_review` | The provider's verified `created_at` is passed into `fundDealCore`; only for a server-verified payment the quote's expiry is checked against that time. Every other check unchanged; payments created after expiry and duplicates for one quote stay `needs_review`; the simulated provider still uses the wall clock. |
+| Real test-mode capture labelled `SIM-…` / "(simulated)" / `captured_simulated` | Verified card fundings are confirmed by `confirmVerifiedTestPayment`: reference `CARD-TEST-xxxxxxxx`, "Funding confirmed by the payment provider (test mode)", staff view `captured_test_mode`, deal page custody note says test card. Provider code stays `manual` (D-68). The global demo banner and the dashboard's aggregate line are unchanged. |
+| Full provider payment stored | `provider_payments.response` and the payment inside stored webhook events keep only id, status, amount, currency, our metadata keys, created_at and a masked last 4. Existing rows are not rewritten. |
+| Failed-payment message English on the Arabic pay page | Arabic added. |
+
+Tests: `approver-independence.test.ts`, `deal-funding-verified.test.ts`, `test-card.test.ts`, `payment-copy.test.ts`, more cases in `moyasar.test.ts`.
+
+### QA follow-up on the same branch (6 Dec 2026)
+| Finding | Fix |
+|---|---|
+| Admins could INSERT/DELETE `user_roles` from the browser (policies `user_roles_insert_staff` / `user_roles_delete_staff` + table grants), skipping the STAFF_LEVEL row | Migration `0042_user_roles_server_only.sql` drops both policies, revokes all writes from PUBLIC/anon/authenticated (SELECT kept for authenticated). The independence check also counts `audit_roles` trigger rows (actor = `auth.uid()`) as grants. |
+| Only direct grants were checked; 200-row window | The approver's access must be ≥ 24 h older than the proposal; the grant chain is walked up to 10 levels; any grant by the proposer refuses; missing/truncated (> 5,000 rows, read page by page) or deeper history fails closed. |
+| `setStaffRole` wrote roles before its audit row | Service-only `staff_set_level` (in 0042) writes both in one transaction. Until 0042 is applied, the server writes the audit row first and restores the old roles if the role write fails. |
+| Unprocessed webhook event types stored raw | Every stored event is minimised. Migration `0043_strip_card_details_from_provider_payloads.sql` strips token, transaction_url and issuer fields from existing rows (jsonb, idempotent). |
+| Simulation sweep could label an interrupted card payment `SIM-` | Funding rows with a provider payment for their quote or id are skipped by the sweep. |
+
+QA round 2: the chain walk now follows the approver's whole grant history (any period) and never skips the approver, so a self re-save or a cycle cannot hide the proposer's grant; access explained only by self-grants fails closed. `setStaffRole` and `staff_set_level` refuse changing one's own level and no-op re-saves. 0043 also strips the cardholder name (`source.name`), `ip`, `authorization_code`, `reference_number`, `response_code` and `callback_url`.
+
+QA round 3 (X4): the approval check also walks the PROPOSER's grant chain the same way and refuses when the approver appears in it, and requires the proposer's access to have been at least 24 hours old when the proposal was created. Proposals from staff whose access is under 24 hours old are also refused up front.
+
+**Migrations 0042 and 0043 are NOT applied.** Journal entries idx 30/31 and snapshots were added like 0041 (`drizzle-kit check` passes). The hosted database records drizzle migrations in `drizzle.__drizzle_migrations` (latest: 0041). Migrations 0031–0040 have no journal entry or record there, so they were applied by Lovable's agent outside the drizzle journal; no workflow in this repo applies migrations. Nothing shows that a GitHub sync applies them automatically. After merging, apply 0042 then 0043 deliberately (ask Lovable to apply the pending drizzle migrations, or run `drizzle-kit migrate` with `LOVABLE_DB_MIGRATION_URL`), then check: no INSERT/DELETE policy on `user_roles`, `staff_set_level` exists, and stored payloads have no `token`.

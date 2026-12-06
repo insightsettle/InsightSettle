@@ -28,6 +28,35 @@ export async function serverDeps() {
 
 export type Deps = Awaited<ReturnType<typeof serverDeps>>;
 
+/** Set only by the server after a provider payment was verified (see src/lib/finance/moyasar*.ts). */
+export type FundingOpts = { providerVerified?: boolean | undefined; paymentCreatedAt?: string | undefined };
+
+/** Neutral wording for a verified sandbox card payment (no provider name, D-68; not "simulated"). */
+const TEST_CARD_NOTICE = "Card payment in test mode, verified with the payment provider. No real money moves.";
+
+/**
+ * The time at which a funding quote must still be valid. Normally now. For a provider payment the server verified,
+ * it is the provider's own creation time of that payment: a buyer who paid before the quote expired is not refused
+ * because the confirmation arrived later. A missing, unreadable or future time falls back to now.
+ */
+export function quoteCheckTime(opts: FundingOpts, now = Date.now()): number {
+  if (!opts.providerVerified || !opts.paymentCreatedAt) return now;
+  const t = Date.parse(opts.paymentCreatedAt);
+  return Number.isFinite(t) && t <= now ? t : now;
+}
+
+/**
+ * A verified card payment whose earlier apply stopped after its funding row was created (still `processing`) is
+ * confirmed now, for the same quote only, instead of being left for the simulation sweep.
+ */
+async function finishInterruptedTestPayment(existing: { id: string; status: string; fx_quote_id?: string | null }, quoteId: string | undefined,
+  opts: FundingOpts, { admin, notify }: Pick<Deps, "admin" | "notify">): Promise<boolean> {
+  if (!opts.providerVerified || existing.status !== "processing" || !quoteId || existing.fx_quote_id !== quoteId) return false;
+  const { confirmVerifiedTestPayment } = await import("@/lib/settlement.server");
+  await confirmVerifiedTestPayment(admin, notify, [existing.id]);
+  return true;
+}
+
 /**
  * Per-milestone funding (D-43): the buyer funds the next milestone from a live quote for that milestone.
  * Same rules as whole-deal funding: one live funding per milestone, the quote is claimed once, a repeat click
@@ -38,7 +67,9 @@ async function fundNextMilestone(
   deal: any,
   data: { quoteId?: string | undefined; simulateDecline?: boolean | undefined },
   { admin, provider, notify }: Deps,
+  opts: FundingOpts = {},
 ): Promise<PaymentResult> {
+  const notice = opts.providerVerified ? TEST_CARD_NOTICE : provider.notice;
   const fail = (message: string): PaymentResult => ({ ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message });
   const { data: full } = await admin.from("deals").select("*").eq("id", deal.id).single();
   const { milestoneFundingGuard } = await import("@/lib/deal-rules.server");
@@ -46,7 +77,7 @@ async function fundNextMilestone(
   if (blocked) return fail(blocked);
   if (!data.quoteId) return fail("Please request an exchange-rate quote before paying.");
   const { data: q } = await admin.from("fx_quotes").select("*").eq("id", data.quoteId).eq("deal_id", deal.id).maybeSingle();
-  if (!q || new Date(q.expires_at).getTime() <= Date.now() || q.used_at || !q.breakdown?.milestone || Number(q.breakdown.terms_version) !== Number(full.terms_version))
+  if (!q || new Date(q.expires_at).getTime() <= quoteCheckTime(opts) || q.used_at || !q.breakdown?.milestone || Number(q.breakdown.terms_version) !== Number(full.terms_version))
     return fail("Your exchange rate has expired. Please request a new quote.");
   const { nextUnfundedMilestone } = await import("@/lib/milestones.server");
   const next = await nextUnfundedMilestone(admin, deal.id);
@@ -55,8 +86,11 @@ async function fundNextMilestone(
     return fail("This quote is for a milestone that is no longer waiting for funding. Please request a new quote.");
 
   // A second click returns the funding already in progress for this milestone.
-  const { data: existing } = await admin.from("deal_transactions").select("id, status").eq("milestone_id", m.id)
+  const { data: existing } = await admin.from("deal_transactions").select("id, status, fx_quote_id").eq("milestone_id", m.id)
     .eq("kind", "funding").in("status", ["pending", "processing", "succeeded"]).limit(1).maybeSingle();
+  if (existing && (await finishInterruptedTestPayment(existing, data.quoteId, opts, { admin, notify })))
+    return { ok: true, status: "succeeded", provider: provider.id, providerLabel: provider.label, transactionId: existing.id,
+      message: "This funding is already recorded — no second payment was created." };
   if (existing)
     return { ok: true, status: existing.status, provider: provider.id, providerLabel: provider.label, transactionId: existing.id,
       message: "This funding is already recorded — no second payment was created." };
@@ -68,7 +102,7 @@ async function fundNextMilestone(
   const attempt = String((failedAttempts ?? 0) + 1).padStart(3, "0");
   const { data: tx, error } = await admin.from("deal_transactions").insert({
     deal_id: deal.id, kind: "funding", milestone_id: m.id, amount: Number(q.total), fee: Number(q.fee), currency: q.target_currency,
-    status: "processing", provider: provider.id, note: `${provider.notice} · Payment method: ${q.breakdown?.method ?? "mada"}`, created_by: userId,
+    status: "processing", provider: provider.id, note: `${notice} · Payment method: ${q.breakdown?.method ?? "mada"}`, created_by: userId,
     idempotency_key: `${deal.ref}-M${m.seq}-PAYMENT-${attempt}`, fx_quote_id: q.id,
   }).select().maybeSingle();
   if (error) {
@@ -76,13 +110,19 @@ async function fundNextMilestone(
       return { ok: true, status: "processing", provider: provider.id, providerLabel: provider.label, message: "This funding is already recorded — no second payment was created." };
     throw error;
   }
-  await admin.from("deal_events").insert({ deal_id: deal.id, actor_id: userId, title: `Buyer started funding milestone ${m.seq}`, note: `${m.title} · ${provider.notice}` });
-  await notify.notifyDealParties(admin, deal.id, { title: `Milestone ${m.seq} funding started for ${deal.ref}`, body: provider.notice, kind: "payment" });
+  await admin.from("deal_events").insert({ deal_id: deal.id, actor_id: userId, title: `Buyer started funding milestone ${m.seq}`, note: `${m.title} · ${notice}` });
+  await notify.notifyDealParties(admin, deal.id, { title: `Milestone ${m.seq} funding started for ${deal.ref}`, body: notice, kind: "payment" });
   if (provider.connected) {
     const staff = await notify.staffUserIds(admin);
     await notify.notifyUsers(admin, { dealId: deal.id, title: `Milestone funding started — ${deal.ref}`, body: `The buyer started funding milestone ${m.seq}. The payment provider will confirm it.`, kind: "payment", recipients: staff });
     return { ok: true, status: "processing", provider: provider.id, providerLabel: provider.label, transactionId: tx?.id,
       message: "Payment submitted to the payment provider (simulated in this demo). Insight records the provider's confirmation." };
+  }
+  if (opts.providerVerified && tx?.id) {
+    const { confirmVerifiedTestPayment } = await import("@/lib/settlement.server");
+    await confirmVerifiedTestPayment(admin, notify, [tx.id]);
+    return { ok: true, status: "succeeded", provider: provider.id, providerLabel: provider.label, transactionId: tx.id,
+      message: `Milestone ${m.seq} card payment confirmed by the payment provider (test mode). No real money moves.` };
   }
   const { settleTransactionCore, simulateProviderConfirm } = await import("@/lib/settlement.server");
   if (data.simulateDecline && tx?.id) {
@@ -101,9 +141,10 @@ async function fundNextMilestone(
 export type FundingInput = { dealId: string; fee?: number | undefined; quoteId?: string | undefined; simulateDecline?: boolean | undefined };
 
 /** Buyer funds the escrow. `providerVerified` is set only by the server after a provider payment was verified. */
-export async function fundDealCore(context: { supabase: any; userId: string }, data: FundingInput, opts: { providerVerified?: boolean } = {}): Promise<PaymentResult> {
+export async function fundDealCore(context: { supabase: any; userId: string }, data: FundingInput, opts: FundingOpts = {}): Promise<PaymentResult> {
   const deal = await loadDealForParty(context, data.dealId);
   const { admin, provider, notify } = await serverDeps();
+  const notice = opts.providerVerified ? TEST_CARD_NOTICE : provider.notice;
   // Account support restrictions must reject before consuming a funding quote.
   const { data: profile, error: profileError } = await admin.from('profiles').select('account_state').eq('id', context.userId).maybeSingle();
   if (profileError || !profile || profile.account_state !== 'active')
@@ -134,7 +175,7 @@ export async function fundDealCore(context: { supabase: any; userId: string }, d
       return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: "This payment method is temporarily unavailable. Please contact Insight support." };
   }
   if (deal.funding_mode === "per_milestone" && deal.deal_type !== "auction")
-    return fundNextMilestone(context.userId, deal, data, { admin, provider, notify });
+    return fundNextMilestone(context.userId, deal, data, { admin, provider, notify }, opts);
   if (deal.status !== "pending_funding")
     return {
       ok: false,
@@ -147,12 +188,15 @@ export async function fundDealCore(context: { supabase: any; userId: string }, d
   // Idempotency: a second click returns the funding already in progress.
   const { data: existing } = await admin
     .from("deal_transactions")
-    .select("id, status")
+    .select("id, status, fx_quote_id")
     .eq("deal_id", deal.id)
     .eq("kind", "funding")
     .in("status", ["pending", "processing", "succeeded"])
     .limit(1)
     .maybeSingle();
+  if (existing && (await finishInterruptedTestPayment(existing, data.quoteId, opts, { admin, notify })))
+    return { ok: true, status: "succeeded", provider: provider.id, providerLabel: provider.label, transactionId: existing.id,
+      message: "This funding is already recorded — no second payment was created." };
   if (existing)
     return {
       ok: true,
@@ -186,7 +230,7 @@ export async function fundDealCore(context: { supabase: any; userId: string }, d
       .eq("id", data.quoteId)
       .eq("deal_id", deal.id)
       .maybeSingle();
-    if (!q || new Date(q.expires_at).getTime() <= Date.now() || q.used_at || !q.breakdown || Number(q.breakdown.terms_version) !== Number(deal.terms_version))
+    if (!q || new Date(q.expires_at).getTime() <= quoteCheckTime(opts) || q.used_at || !q.breakdown || Number(q.breakdown.terms_version) !== Number(deal.terms_version))
       return {
         ok: false,
         status: "failed",
@@ -199,11 +243,17 @@ export async function fundDealCore(context: { supabase: any; userId: string }, d
 
   if (deal.deal_type === 'auction') {
     const { data: transactionId, error: reserveError } = await admin.rpc('reserve_auction_funding', {
-      _deal: deal.id, _buyer: context.userId, _quote: quote.id, _provider: provider.id, _note: provider.notice,
+      _deal: deal.id, _buyer: context.userId, _quote: quote.id, _provider: provider.id, _note: notice,
     });
     if (reserveError) throw reserveError;
     if (!transactionId) throw new Error('Auction payment was not reserved.');
-    await notify.notifyDealParties(admin, deal.id, { title: `Funding started for ${deal.ref}`, body: provider.notice, kind: 'payment' });
+    await notify.notifyDealParties(admin, deal.id, { title: `Funding started for ${deal.ref}`, body: notice, kind: 'payment' });
+    if (opts.providerVerified) {
+      const { confirmVerifiedTestPayment } = await import('@/lib/settlement.server');
+      await confirmVerifiedTestPayment(admin, notify, [transactionId]);
+      return { ok: true, status: 'succeeded', provider: provider.id, providerLabel: provider.label, transactionId,
+        message: 'Card payment confirmed by the payment provider (test mode). Paying accepts the lot terms; no real money moves.' };
+    }
     if (!provider.connected) {
       const { simulateProviderConfirm } = await import('@/lib/settlement.server');
       await simulateProviderConfirm(admin, notify, [transactionId]);
@@ -249,7 +299,7 @@ export async function fundDealCore(context: { supabase: any; userId: string }, d
       currency: quote.target_currency,
       status,
       provider: provider.id,
-      note: `${provider.notice} · Payment method: ${quote?.breakdown?.method ?? "mada"}`,
+      note: `${notice} · Payment method: ${quote?.breakdown?.method ?? "mada"}`,
       created_by: context.userId,
       idempotency_key: `${deal.ref}-PAYMENT-${attempt}`,
       fx_quote_id: quote?.id ?? null,
@@ -272,13 +322,19 @@ export async function fundDealCore(context: { supabase: any; userId: string }, d
     deal_id: deal.id,
     actor_id: context.userId,
     title: "Buyer started funding the escrow",
-    note: `${provider.notice} · Payment method: ${quote?.breakdown?.method ?? "mada"}`,
+    note: `${notice} · Payment method: ${quote?.breakdown?.method ?? "mada"}`,
   });
   await notify.notifyDealParties(admin, deal.id, {
     title: `Funding started for ${deal.ref}`,
-    body: provider.notice,
+    body: notice,
     kind: "payment",
   });
+  if (opts.providerVerified && tx?.id) {
+    const { confirmVerifiedTestPayment } = await import("@/lib/settlement.server");
+    await confirmVerifiedTestPayment(admin, notify, [tx.id]);
+    return { ok: true, status: "succeeded", provider: provider.id, providerLabel: provider.label, transactionId: tx.id,
+      message: "Card payment confirmed by the payment provider (test mode). No real money moves." };
+  }
   if (provider.connected) {
     const staff = await notify.staffUserIds(admin);
     await notify.notifyUsers(admin, {
