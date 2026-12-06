@@ -1180,6 +1180,7 @@ const translations: Record<string, string> = {
   "Installation deliverable": "مخرج التسليم — التركيب",
   "Fund the deal to start delivery": "ادفع مبلغ الصفقة ليبدأ التسليم",
   "window for dispute review.": "فترة لمراجعة النزاع.",
+  "The card payment was declined. Check the card details or try another card.": "رُفضت عملية الدفع بالبطاقة. تحقّق من بيانات البطاقة أو جرّب بطاقة أخرى.",
   "Card payment in test mode, verified with the payment provider. No real money moves.": "دفع بالبطاقة في وضع الاختبار، تحقّق منه مزوّد الدفع. لا تتحرك أموال حقيقية.",
   "Card payment confirmed by the payment provider (test mode). No real money moves.": "أكّد مزوّد الدفع الدفع بالبطاقة (وضع الاختبار). لا تتحرك أموال حقيقية.",
   "Funding confirmed by the payment provider (test mode)": "أكّد مزوّد الدفع التمويل (وضع الاختبار)",
