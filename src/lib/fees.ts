@@ -3,7 +3,7 @@
  * Pure functions: the server uses them to price quotes, releases, invoices and the ledger;
  * screens only display what the server returns.
  */
-import { roundMoney } from "@/lib/money";
+import { floorMoney, minorUnitsFor, roundMoney } from "@/lib/money";
 
 export type FeeBand = { from: number; to: number | null; percent: number };
 /** The schedule currency is the currency of the bands, the minimum and the cap. */
@@ -77,11 +77,37 @@ export function feeUsd(amountUsd: number, schedule: FeeSchedule = PROVISIONAL_SC
 
 export type Override = { percent?: number | null; flat?: number | null };
 
+/**
+ * A cap expressed in another currency, converted into `currency` and rounded DOWN to its minor unit, so the result
+ * converted back (× perUnit) never exceeds the cap. perUnit = value of 1 unit of `currency` in the cap's currency.
+ */
+export function capInCurrency(cap: number, perUnit: number, currency: string) {
+  if (!(perUnit > 0)) throw new Error("A conversion rate is needed to apply the fee cap.");
+  const step = 1 / 10 ** minorUnitsFor(currency);
+  let v = floorMoney(cap / perUnit, currency);
+  // Guard against binary noise: step down one minor unit while the converted value is above the cap.
+  while (v > 0 && v * perUnit > cap * (1 + 1e-12)) v = roundMoney(v - step, currency);
+  return v;
+}
+
 /** Fee in the deal currency. usdPerUnit = value of 1 unit of the deal currency in the schedule currency (provider rate); see basePerUnit in pricing.server. */
 export function dealFee(amount: number, currency: string, usdPerUnit: number, schedule = PROVISIONAL_SCHEDULE, override: Override = {}) {
   if (override.flat != null) return roundMoney(override.flat, currency);
   if (override.percent != null) return roundMoney((amount * override.percent) / 100, currency);
-  return roundMoney(feeUsd(amount * usdPerUnit, schedule) / usdPerUnit, currency);
+  const base = feeUsd(amount * usdPerUnit, schedule);
+  const fee = roundMoney(base / usdPerUnit, currency);
+  // The cap is clamped in its own currency: once converted and rounded, the fee never exceeds it (fix for BHD 1,500.004).
+  if (schedule.maxFee == null) return fee;
+  return Math.min(fee, capInCurrency(schedule.maxFee, usdPerUnit, currency));
+}
+
+/**
+ * Upper bound for the pay-in Insight fee when a cap applies: the cap in the pay-in currency (capInCurrency) times the
+ * payer's share of the whole fee, rounded down. Undefined when no cap applies.
+ */
+export function payInFeeLimit(buyerShare: number, wholeFee: number, capInPay: number | null | undefined, payCurrency: string) {
+  if (capInPay == null || !(wholeFee > 0)) return undefined;
+  return floorMoney((capInPay * Math.min(buyerShare, wholeFee)) / wholeFee, payCurrency);
 }
 
 export type FeeBreakdown = {
@@ -137,11 +163,17 @@ export type PayInQuote = {
   total: number;
 };
 
-/** Converts the buyer's side into the pay-in currency (FX-B: the provider executes and keeps the spread). */
-export function payInQuote(b: FeeBreakdown, payCurrency: string, providerRate: number, customerRate: number): PayInQuote {
+/**
+ * Converts the buyer's side into the pay-in currency (FX-B: the provider executes and keeps the spread).
+ * `maxInsightFee` (payInFeeLimit): when a fee cap applies, the converted fee is clamped to the cap in the pay-in
+ * currency, so a 6-decimal cross rate can never lift it above the cap; any rounding remainder stays in the provider's
+ * conversion (fxSpread), and the buyer's total is unchanged.
+ */
+export function payInQuote(b: FeeBreakdown, payCurrency: string, providerRate: number, customerRate: number, maxInsightFee?: number): PayInQuote {
   const total = roundMoney(b.buyerTotal * customerRate, payCurrency);
   const escrowConversion = roundMoney(b.amount * providerRate, payCurrency);
-  const insightFee = roundMoney(b.buyerShare * providerRate, payCurrency);
+  const converted = roundMoney(b.buyerShare * providerRate, payCurrency);
+  const insightFee = maxInsightFee != null ? Math.min(converted, maxInsightFee) : converted;
   const vatPayable = roundMoney(b.buyerVat * providerRate, payCurrency);
   const fxSpread = roundMoney(total - escrowConversion - insightFee - vatPayable, payCurrency);
   return { payCurrency, providerRate, customerRate, escrowConversion, insightFee, vatPayable, fxSpread, total };

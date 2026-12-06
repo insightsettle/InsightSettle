@@ -49,7 +49,7 @@ function customerMethods(methods: any[] | undefined) {
   return (methods ?? []).map(({ margin: _m, ...m }: any) => m);
 }
 function customerPricing<T extends Record<string, any>>(p: T) {
-  const { routes: _r, routingMode: _rm, ...rest } = p as any;
+  const { routes: _r, routingMode: _rm, feeCapPay: _fc, ...rest } = p as any;
   return { ...rest, methods: customerMethods(rest.methods) } as T;
 }
 
@@ -80,10 +80,11 @@ export const requestFxQuote = createServerFn({ method: "POST" })
       const next = await nextUnfundedMilestone(admin, deal.id);
       if (!next) throw new Error("Every milestone is already funded.");
       const { milestoneFundingBreakdown } = await import("@/lib/milestones");
-      const { payInQuote } = await import("@/lib/fees");
+      const { payInQuote, payInFeeLimit } = await import("@/lib/fees");
       const dealBreakdown = deal.status === "pending_funding" ? p.breakdown : await getDealPricingLocked(admin, deal);
       const mb = milestoneFundingBreakdown(dealBreakdown, next.amounts, next.index);
-      const payIn = payInQuote(mb, p.payIn.payCurrency, p.payIn.providerRate, p.payIn.customerRate);
+      // Each milestone's pay-in fee stays within its share of the cap (in the pay-in currency), so their sum cannot exceed it.
+      const payIn = payInQuote(mb, p.payIn.payCurrency, p.payIn.providerRate, p.payIn.customerRate, payInFeeLimit(mb.buyerShare, dealBreakdown.fee, p.feeCapPay, p.payIn.payCurrency));
       milestone = { id: next.milestone.id, seq: next.milestone.seq, title: next.milestone.title, amount: mb.amount, breakdown: mb };
       p.breakdown = dealBreakdown;
       p.payIn = payIn;

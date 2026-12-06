@@ -6,7 +6,9 @@ import {
   crossRate,
   normalizeCountry,
   VAT_RATES,
+  capInCurrency,
   dealFee,
+  payInFeeLimit,
   fundingLedger,
   payInQuote,
   releaseLedger,
@@ -69,7 +71,10 @@ export async function loadPricingInputs(admin: any, dealCurrency: string, payCur
   const baseRow = row(schedule.currency);
   if (!baseRow) throw new Error(`The ${schedule.currency} rate is not configured.`);
   const basePerUnit = Number(deal.provider_rate) / Number(baseRow.provider_rate);
-  return { schedule, vatTable, providerRate, customerRate, usdPerUnit, basePerUnit, sarPerUnit: Number(deal.provider_rate), payCurrency };
+  // Value of one pay-in unit in the schedule currency and in USD: used to clamp a capped fee in the pay-in currency.
+  const basePerPayUnit = Number(pay.provider_rate) / Number(baseRow.provider_rate);
+  const usdPerPayUnit = Number(pay.provider_rate) / Number(usd.provider_rate);
+  return { schedule, vatTable, providerRate, customerRate, usdPerUnit, basePerUnit, basePerPayUnit, usdPerPayUnit, sarPerUnit: Number(deal.provider_rate), payCurrency };
 }
 
 async function partyCountries(admin: any, deal: any) {
@@ -89,6 +94,8 @@ export type DealPricing = {
   /** Sandbox route per method (routing_mode=price_book_sandbox); one provider serves pay-in and payout. */
   routes?: Partial<Record<PaymentMethod, import("@/lib/finance/price-book").RouteResult>>;
   routingMode?: "simulated_only" | "price_book_sandbox";
+  /** The fee cap converted into the pay-in currency (rounded down), or null when no cap applies to this method. */
+  feeCapPay?: number | null;
 };
 
 /** Resolves one provider per method for this deal, or null when routing_mode is simulated_only. */
@@ -137,8 +144,28 @@ export async function priceDeal(admin: any, deal: any, payCurrency?: string | nu
   const breakdown = splitFee({
     amount: Number(deal.amount), currency: deal.currency, fee, feePayer: deal.deal_type === 'auction' ? 'buyer' : deal.fee_payer, ...countries, vatTable: inputs.vatTable,
   });
-  const payIn = payInQuote(breakdown, inputs.payCurrency, inputs.providerRate, inputs.customerRate);
-  return { breakdown, payIn, usdPerUnit: inputs.usdPerUnit, ...countries, method, methods, routingMode: routes ? "price_book_sandbox" : "simulated_only", ...(routes ? { routes } : {}) };
+  const feeCapPay = feeCapInPayCurrency(inputs, scheduleForMethod(inputs.schedule, method), auction, override, method);
+  const payIn = payInQuote(breakdown, inputs.payCurrency, inputs.providerRate, inputs.customerRate, payInFeeLimit(breakdown.buyerShare, breakdown.fee, feeCapPay, inputs.payCurrency));
+  return { breakdown, payIn, usdPerUnit: inputs.usdPerUnit, ...countries, method, methods, routingMode: routes ? "price_book_sandbox" : "simulated_only", ...(routes ? { routes } : {}), feeCapPay };
+}
+
+/**
+ * The fee cap expressed in the pay-in currency, rounded down (capInCurrency), so the converted fee never exceeds it.
+ * Null when no cap applies: a special fee offer, a card method (D-66), or an uncapped auction setting.
+ */
+export function feeCapInPayCurrency(
+  inputs: { basePerPayUnit: number; usdPerPayUnit: number; payCurrency: string },
+  schedule: FeeSchedule,
+  auction: { mode: string; max_usd: number | null } | null,
+  override: { percent: number | null; flat: number | null },
+  method: PaymentMethod,
+): number | null {
+  if (override.flat != null || override.percent != null) return null;
+  if (auction && auction.mode !== "standard") {
+    if (auction.mode === "fixed" || method !== "bank_transfer" || auction.max_usd == null) return null;
+    return capInCurrency(auction.max_usd, inputs.usdPerPayUnit, inputs.payCurrency);
+  }
+  return schedule.maxFee == null ? null : capInCurrency(schedule.maxFee, inputs.basePerPayUnit, inputs.payCurrency);
 }
 
 export function ledgerPreview(p: DealPricing) {

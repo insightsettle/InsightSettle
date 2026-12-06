@@ -24,6 +24,13 @@ export function roundMoney(amount: number, currency: string, table?: Record<stri
   return (Math.sign(amount) * Math.round(Math.abs(amount) * f + 1e-9)) / f;
 }
 
+/** Rounds a non-negative amount DOWN to the currency's minor units (never above `amount`, beyond float noise). */
+export function floorMoney(amount: number, currency: string, table?: Record<string, number>) {
+  const f = 10 ** minorUnitsFor(currency, table);
+  // The tiny epsilon only absorbs binary noise such as 14960.099999999998; it is far below one minor unit.
+  return Math.floor(amount * f + 1e-6) / f;
+}
+
 /** Supported deal currencies shown to users. */
 export const SUPPORTED_CURRENCIES = ["BHD", "SAR", "AED", "QAR", "KWD", "OMR", "USD"] as const; // BHD first: Insight launches from Bahrain (D-69)
 
