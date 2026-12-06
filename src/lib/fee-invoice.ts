@@ -17,12 +17,13 @@ export type StoredInvoice = {
   issued_at: string; milestone_id: string | null; lines: StoredLine[] | null;
 };
 
-/** Why a credit note was issued. */
-export type CreditReason = "dispute_decision" | "cancellation" | "fee_refund" | "adjustment";
+/** Why a credit note was issued (one reason per credit note line). */
+export type CreditReason = "dispute_decision" | "cancellation" | "fee_refund" | "fee_refund_fault" | "adjustment";
 export const CREDIT_REASON_LABEL: Record<CreditReason, readonly [en: string, ar: string]> = {
-  dispute_decision: ["Dispute decision: the fee kept is lower than invoiced", "قرار نزاع: الرسوم المحتفظ بها أقل من المفوترة"],
-  cancellation: ["Deal cancelled after funding: this fee share was not collected", "أُلغيت الصفقة بعد التمويل: لم تُحصَّل حصة الرسوم هذه"],
-  fee_refund: ["Fee refunded", "رُدّت الرسوم"],
+  dispute_decision: ["Fee reduced by dispute decision", "خُفّضت الرسوم بقرار النزاع"],
+  cancellation: ["Supplier fee share not collected (cancellation)", "لم تُحصَّل حصة المورد من الرسوم (إلغاء)"],
+  fee_refund: ["Fee refunded (cancellation policy)", "رُدّت الرسوم (سياسة الإلغاء)"],
+  fee_refund_fault: ["Fee refunded (Insight failed to perform)", "رُدّت الرسوم (قصور من إنسايت في الأداء)"],
   adjustment: ["Fee adjusted after settlement", "تعديل الرسوم بعد التسوية"],
 };
 
@@ -136,7 +137,6 @@ export function creditNotesDue(input: {
   transactions: FeeTx[];
   /** Whether no further money can move in a scope: null = the whole deal, otherwise a milestone id. */
   isFinal: (milestoneId: string | null) => boolean;
-  reason: CreditReason;
 }): CreditNoteDraft[] {
   const out: CreditNoteDraft[] = [];
   const originals = input.invoices.filter((i) => !i.credit_note_of);
@@ -160,20 +160,60 @@ export function creditNotesDue(input: {
       out.push({
         originalId: o.id, originalNumber, number: `${originalNumber}-CN${mine.length + 1}`, milestoneId: o.milestone_id,
         party: l.party, currency: l.currency, fee: -fee, vatRate: Number(l.vat_rate), vat: -vat,
-        total: -roundMoney(fee + vat, l.currency), reason: input.reason,
+        total: -roundMoney(fee + vat, l.currency), reason: creditReasonFor(l.party, scope),
       });
     }
   }
   return out;
 }
 
-/** The reason recorded on a credit note, from the transactions that settled the deal. */
-export function creditReasonFor(txs: { kind: string; idempotency_key?: string | null; release_part?: string | null }[]): CreditReason {
+/**
+ * The reason for one credit note line, from the transactions that settled its scope: the payer's fee comes back only
+ * through a fee refund (Insight's failure to perform, or the cancellation policy); the payee's share is reduced by a
+ * dispute decision, or never collected because the deal was cancelled and fully refunded.
+ */
+export function creditReasonFor(party: "buyer" | "supplier", txs: { kind: string; idempotency_key?: string | null; release_part?: string | null }[]): CreditReason {
   const keys = txs.map((t) => String(t.idempotency_key ?? ""));
-  if (keys.some((k) => k.includes("-FEEREFUND-"))) return "fee_refund";
+  const dispute = txs.some((t) => t.release_part === "dispute") || keys.some((k) => /-(REFUND|RELEASE)-[0-9a-f]{8}$/.test(k));
+  if (party === "buyer") {
+    if (keys.some((k) => k.includes("-FEEREFUND-FAULT-"))) return "fee_refund_fault";
+    if (keys.some((k) => k.includes("-FEEREFUND-"))) return "fee_refund";
+    return dispute ? "dispute_decision" : "adjustment";
+  }
+  if (dispute) return "dispute_decision";
   if (keys.some((k) => /-REFUND-CANCEL/.test(k))) return "cancellation";
-  if (txs.some((t) => t.release_part === "dispute") || keys.some((k) => /-(REFUND|RELEASE)-[0-9a-f]{8}$/.test(k))) return "dispute_decision";
   return "adjustment";
+}
+
+/**
+ * R4 reconciliation: for each closed deal, per currency, the sum of ALL its invoice rows (originals and credit notes)
+ * must equal what the ledger kept in insight_fee_revenue + vat_payable. Returns the deals that differ (a deal with
+ * ledger fee rows but no invoice also differs). Comparing one invoice row with the whole deal's ledger would flag
+ * every deal that has a credit note or per-milestone invoices.
+ */
+export function invoiceLedgerExceptions(
+  invoices: { deal_id: string; currency: string; fee: number | string; vat: number | string; lines: StoredLine[] | null }[],
+  ledger: { deal_id: string; account: string; currency: string; debit: number | string; credit: number | string }[],
+  closedDealIds: Set<string>,
+): string[] {
+  const billed: Record<string, Record<string, number>> = {};
+  const kept: Record<string, Record<string, number>> = {};
+  const add = (m: Record<string, Record<string, number>>, deal: string, c: string, v: number) => { (m[deal] ??= {})[c] = ((m[deal] ??= {})[c] ?? 0) + v; };
+  for (const inv of invoices) {
+    if (!closedDealIds.has(inv.deal_id)) continue;
+    const lines = Array.isArray(inv.lines) && inv.lines.length ? inv.lines : [{ currency: inv.currency, fee: Number(inv.fee), vat: Number(inv.vat) } as StoredLine];
+    for (const l of lines) add(billed, inv.deal_id, l.currency, Number(l.fee) + Number(l.vat));
+  }
+  for (const l of ledger) {
+    if (!closedDealIds.has(l.deal_id) || !["insight_fee_revenue", "vat_payable"].includes(l.account)) continue;
+    add(kept, l.deal_id, l.currency, Number(l.credit) - Number(l.debit));
+  }
+  const out: string[] = [];
+  for (const deal of new Set([...Object.keys(billed), ...Object.keys(kept)])) {
+    const currencies = new Set([...Object.keys(billed[deal] ?? {}), ...Object.keys(kept[deal] ?? {})]);
+    if ([...currencies].some((c) => roundMoney((billed[deal]?.[c] ?? 0) - (kept[deal]?.[c] ?? 0), c) !== 0)) out.push(deal);
+  }
+  return out.sort();
 }
 
 /** ZATCA phase-1 style QR payload: TLV of seller, VAT number, timestamp, total, VAT (base64). */

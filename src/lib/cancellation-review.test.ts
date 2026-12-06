@@ -136,7 +136,7 @@ describe("cancellation review flow (server core, in-memory Data API)", () => {
     const notes = tables["tax_invoices"]!.filter(r => r.credit_note_of).map(r => [r.invoice_number, r.fee, r.vat, r.lines[0].reason]);
     expect(notes).toEqual([
       ["INV-1008-P-CN1", -splitPayIn.insightFee, -splitPayIn.vatPayable, "fee_refund"],
-      ["INV-1008-R-CN1", -split.sellerShare, -split.sellerVat, "fee_refund"],
+      ["INV-1008-R-CN1", -split.sellerShare, -split.sellerVat, "cancellation"],
     ]);
     expect(tables["cancellation_requests"]![0].fee_policy).toBe("refunded");
   }, 15_000);

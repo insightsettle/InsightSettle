@@ -79,8 +79,8 @@ export async function issueDueCreditNotes(admin: any, dealId: string) {
     const isFinal = (milestoneId: string | null) => milestoneId == null
       ? CLOSED_DEAL.includes(deal.status) && !all.some((t) => OPEN_TX.includes(t.status))
       : ["released", "refunded"].includes((milestones ?? []).find((m: any) => m.id === milestoneId)?.status) && !all.some((t) => t.milestone_id === milestoneId && OPEN_TX.includes(t.status));
-    const { creditNotesDue, creditReasonFor } = await import("@/lib/fee-invoice");
-    const due = creditNotesDue({ invoices, ledger: ledger ?? [], transactions: all, isFinal, reason: creditReasonFor(all) });
+    const { creditNotesDue } = await import("@/lib/fee-invoice");
+    const due = creditNotesDue({ invoices, ledger: ledger ?? [], transactions: all, isFinal });
     for (const n of due) {
       const { error } = await admin.from("tax_invoices").insert({
         deal_id: dealId, milestone_id: n.milestoneId, invoice_number: n.number, credit_note_of: n.originalId,
@@ -104,7 +104,7 @@ export async function issueDueCreditNotes(admin: any, dealId: string) {
   }
 }
 
-/** A fee refund (FEE_ON_CANCELLATION = "refunded"): its idempotency key carries -FEEREFUND-. */
+/** A fee refund (policy "refunded" or Insight's failure to perform): its idempotency key carries -FEEREFUND-. */
 export function isFeeRefund(tx: { kind: string; idempotency_key?: string | null }) {
   return tx.kind === "refund" && String(tx.idempotency_key ?? "").includes("-FEEREFUND-");
 }

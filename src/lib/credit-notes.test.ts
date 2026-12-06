@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 import { disputeSplit, feeRefundLedger, fundingLedger, payInQuote, splitFee } from "./fees";
-import { creditNotesDue, creditReasonFor, splitFeeInvoices, type BillTo, type InvoiceRecord } from "./fee-invoice";
+import { creditNotesDue, creditReasonFor, invoiceLedgerExceptions, splitFeeInvoices, type BillTo, type InvoiceRecord } from "./fee-invoice";
 import { issueDueCreditNotes } from "./settlement.server";
 import { roundMoney } from "./money";
 
@@ -59,9 +59,9 @@ function disputedDeal(buyerPercent: number, releaseStatus = "succeeded") {
 describe("credit notes when the fee kept is lower than invoiced", () => {
   it("scenario 5 (dispute 70% buyer): supplier invoice corrected by INV-1007-R-CN1 for the pro-rated difference", () => {
     const { p, txs, ledger } = disputedDeal(70);
-    const due = creditNotesDue({ invoices: [original()], ledger, transactions: txs, isFinal: () => true, reason: creditReasonFor(txs) });
+    const due = creditNotesDue({ invoices: [original()], ledger, transactions: txs, isFinal: () => true });
     expect(due).toHaveLength(1);
-    expect(due[0]).toMatchObject({ number: "INV-1007-R-CN1", originalNumber: "INV-1007-R", party: "supplier", currency: "KWD", reason: "dispute_decision" });
+    expect(due[0]).toMatchObject({ number: "INV-1007-R-CN1", originalNumber: "INV-1007-R", party: "supplier", currency: "KWD" });
     expect(due[0]!.fee).toBe(-roundMoney(b.sellerShare - p.sellerShare, "KWD"));
     expect(due[0]!.vat).toBe(-roundMoney(b.sellerVat - p.sellerVat, "KWD"));
     expect(due[0]!.vatRate).toBe(b.sellerVatRate);
@@ -69,18 +69,18 @@ describe("credit notes when the fee kept is lower than invoiced", () => {
 
   it("nothing is due before the deal is final (the release is still processing)", () => {
     const { txs, ledger } = disputedDeal(70, "processing");
-    expect(creditNotesDue({ invoices: [original()], ledger, transactions: txs, isFinal: () => false, reason: "dispute_decision" })).toEqual([]);
+    expect(creditNotesDue({ invoices: [original()], ledger, transactions: txs, isFinal: () => false })).toEqual([]);
   });
 
   it("full refund: the uncollected supplier share is credited in full; the buyer's collected share is kept", () => {
     const { txs, ledger } = disputedDeal(100);
-    const due = creditNotesDue({ invoices: [original()], ledger, transactions: txs, isFinal: () => true, reason: creditReasonFor(txs) });
+    const due = creditNotesDue({ invoices: [original()], ledger, transactions: txs, isFinal: () => true });
     expect(due.map(d => [d.number, d.fee, d.vat])).toEqual([["INV-1007-R-CN1", -b.sellerShare, -b.sellerVat]]);
   });
 
   it("full release: nothing is due", () => {
     const { txs, ledger } = disputedDeal(0);
-    expect(creditNotesDue({ invoices: [original()], ledger, transactions: txs, isFinal: () => true, reason: "dispute_decision" })).toEqual([]);
+    expect(creditNotesDue({ invoices: [original()], ledger, transactions: txs, isFinal: () => true })).toEqual([]);
   });
 
   it("refunded fee (policy 'refunded'): the buyer's invoice is credited in full, VAT reversed", () => {
@@ -88,10 +88,10 @@ describe("credit notes when the fee kept is lower than invoiced", () => {
     const feeTx = { id: "feeref", deal_id: "deal", kind: "refund", status: "succeeded", milestone_id: null, idempotency_key: "DL-5-FEEREFUND-CANCEL-1a2b3c4d" };
     const all = [...txs, feeTx];
     const rows = [...ledger, ...ledgerOf("feeref", feeRefundLedger(payIn.insightFee, payIn.vatPayable, "AED"))];
-    const due = creditNotesDue({ invoices: [original()], ledger: rows, transactions: all, isFinal: () => true, reason: creditReasonFor(all) });
+    const due = creditNotesDue({ invoices: [original()], ledger: rows, transactions: all, isFinal: () => true });
     expect(due.map(d => [d.number, d.party, d.fee, d.vat, d.reason])).toEqual([
       ["INV-1007-P-CN1", "buyer", -payIn.insightFee, -payIn.vatPayable, "fee_refund"],
-      ["INV-1007-R-CN1", "supplier", -b.sellerShare, -b.sellerVat, "fee_refund"],
+      ["INV-1007-R-CN1", "supplier", -b.sellerShare, -b.sellerVat, "dispute_decision"],
     ]);
   });
 
@@ -123,9 +123,41 @@ describe("credit notes when the fee kept is lower than invoiced", () => {
     expect(shown[2]!.creditReason).toBe("dispute_decision");
   });
 
+  it("gives each credit note line its own reason", () => {
+    const cancel = [{ kind: "refund", idempotency_key: "DL-6-REFUND-CANCEL-1a2b3c4d" }];
+    expect(creditReasonFor("supplier", cancel)).toBe("cancellation");
+    expect(creditReasonFor("buyer", [...cancel, { kind: "refund", idempotency_key: "DL-6-FEEREFUND-FAULT-1a2b3c4d" }])).toBe("fee_refund_fault");
+    expect(creditReasonFor("buyer", [...cancel, { kind: "refund", idempotency_key: "DL-6-FEEREFUND-CANCEL-1a2b3c4d" }])).toBe("fee_refund");
+    expect(creditReasonFor("supplier", [{ kind: "release", release_part: "dispute", idempotency_key: "DL-5-RELEASE-1a2b3c4d" }])).toBe("dispute_decision");
+    expect(creditReasonFor("supplier", [{ kind: "refund", idempotency_key: "DL-5-REFUND-1a2b3c4d" }])).toBe("dispute_decision");
+  });
+
   it("does not fail the settlement when migration 0046 is not applied", async () => {
     const db = { from: () => { const q: any = { select: () => q, eq: () => Promise.resolve({ data: null, error: { code: "42703", message: 'column tax_invoices.credit_note_of does not exist' } }) }; return q; } };
     await expect(issueDueCreditNotes(db, "deal")).resolves.toEqual([]);
+  });
+});
+
+describe("R4: invoices vs ledger per deal and currency (QA #3)", () => {
+  const closed = new Set(["deal"]);
+  it("a dispute credit note: no exception (the per-row comparison flagged it)", () => {
+    const { txs, ledger } = disputedDeal(70);
+    const [cn] = creditNotesDue({ invoices: [original()], ledger, transactions: txs, isFinal: () => true });
+    const rows = [{ ...original(), deal_id: "deal" }, { deal_id: "deal", currency: "KWD", fee: cn!.fee, vat: cn!.vat, lines: [{ party: "supplier" as const, fee: cn!.fee, vat_rate: 0, vat: cn!.vat, currency: "KWD" }] }];
+    expect(invoiceLedgerExceptions(rows, ledger, closed)).toEqual([]);
+    // Without the credit note the deal is (correctly) an exception.
+    expect(invoiceLedgerExceptions([rows[0]!], ledger, closed)).toEqual(["deal"]);
+  });
+  it("two credit notes (payer fee refunded, payee share not collected): no exception", () => {
+    const { txs, ledger } = disputedDeal(100);
+    const feeTx = { id: "feeref", deal_id: "deal", kind: "refund", status: "succeeded", milestone_id: null, idempotency_key: "DL-5-FEEREFUND-FAULT-1a2b3c4d" };
+    const all = [...txs, feeTx];
+    const rows = [...ledger, ...ledgerOf("feeref", feeRefundLedger(payIn.insightFee, payIn.vatPayable, "AED"))];
+    const notes = creditNotesDue({ invoices: [original()], ledger: rows, transactions: all, isFinal: () => true });
+    expect(notes).toHaveLength(2);
+    const invoices = [{ ...original(), deal_id: "deal" }, ...notes.map(n => ({ deal_id: "deal", currency: n.currency, fee: n.fee, vat: n.vat, lines: [{ party: n.party, fee: n.fee, vat_rate: n.vatRate, vat: n.vat, currency: n.currency }] }))];
+    expect(invoiceLedgerExceptions(invoices, rows, closed)).toEqual([]);
+    expect(invoiceLedgerExceptions(invoices, rows, new Set())).toEqual([]); // open deals are not compared
   });
 });
 
