@@ -5,7 +5,7 @@
  *    user_id = actor) and all STAFF_LEVEL rows about them (written by setStaffRole).
  * Reads page by page; a history longer than HISTORY_ROW_CAP is reported incomplete, so the check fails closed.
  */
-import { checkApproverIndependence, type LevelChange, type RoleGrant, type RoleRow, type UserHistory } from "./approver-independence";
+import { APPROVER_COOLING_OFF_MS, PROPOSER_TOO_NEW, STAFF_ROLE_SET, checkApproverIndependence, type LevelChange, type RoleGrant, type RoleRow, type UserHistory } from "./approver-independence";
 
 export const HISTORY_ROW_CAP = 5000;
 const PAGE = 1000;
@@ -51,4 +51,15 @@ export async function assertIndependentApprover(admin: any, proposerId: string |
     proposerId, approverId, proposalCreatedAt, currentRoles: (roles.data ?? []) as RoleRow[], history: historyLoader(admin),
   });
   if (!check.ok) throw new Error(check.message);
+}
+
+/**
+ * Early, clear refusal at propose time: someone whose current staff access is less than 24 hours old cannot propose.
+ * (The approval-time check enforces the same rule from the proposal's own created_at for every propose path.)
+ */
+export async function assertEstablishedProposer(admin: any, proposerId: string, now = Date.now()) {
+  const { data, error } = await admin.from("user_roles").select("role, created_at").eq("user_id", proposerId);
+  if (error) throw new Error(error.message);
+  const stamps = ((data ?? []) as { role: string; created_at: string }[]).filter((r) => STAFF_ROLE_SET.has(String(r.role))).map((r) => Date.parse(r.created_at));
+  if (!stamps.length || stamps.some((t) => !Number.isFinite(t)) || now - Math.max(...stamps) < APPROVER_COOLING_OFF_MS) throw new Error(PROPOSER_TOO_NEW);
 }

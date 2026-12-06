@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { APPROVER_MESSAGES, MAX_CHAIN_DEPTH, checkApproverIndependence, type LevelChange, type RoleGrant, type RoleRow, type UserHistory } from "./approver-independence";
-import { HISTORY_ROW_CAP, assertIndependentApprover } from "./approver-independence.server";
+import { APPROVER_MESSAGES, MAX_CHAIN_DEPTH, PROPOSER_TOO_NEW, checkApproverIndependence, type LevelChange, type RoleGrant, type RoleRow, type UserHistory } from "./approver-independence";
+import { HISTORY_ROW_CAP, assertEstablishedProposer, assertIndependentApprover } from "./approver-independence.server";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"; // proposer
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const F = "ffffffff-ffff-4fff-8fff-ffffffffffff"; // founder admin, granted outside the app
+const H = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"; // an account the approver controls
 const NOW = Date.parse("2026-12-06T12:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 3_600_000).toISOString();
 
@@ -44,7 +45,7 @@ function world() {
         history: async (u): Promise<UserHistory> => ({ grants: grants.get(u) ?? [], levels: levels.get(u) ?? [], complete: !incomplete.has(u) }),
       });
     },
-    roles, grants,
+    roles, grants, levels,
   };
   return w;
 }
@@ -136,6 +137,50 @@ describe("QA round 2: laundering a grant by re-saving or through a cycle", () =>
   });
 });
 
+describe("QA round 3 (X4): the approver granted the proposer's access", () => {
+  /** Here the approver is A (long-standing) and the proposer is H or B; `check` in world() always uses A as proposer, so build directly. */
+  async function approve(w: ReturnType<typeof world>, proposer: string, approver: string, proposalHoursAgo = 1) {
+    const grants = w.grants, roles = w.roles;
+    return checkApproverIndependence({
+      proposerId: proposer, approverId: approver, proposalCreatedAt: ago(proposalHoursAgo), currentRoles: roles.get(approver) ?? [],
+      history: async (u) => ({ grants: grants.get(u) ?? [], levels: w.levels.get(u) ?? [], complete: true }),
+    });
+  }
+  it("E2E-X4: A sets H to admin, H proposes at once, A approves: refused (H's access is too new)", async () => {
+    const w = world().platform(A, 2000).setLevel(A, H, "admin", 0.5);
+    expect(await approve(w, H, A, 0.4)).toMatchObject({ ok: false, reason: "proposer_recent", message: APPROVER_MESSAGES.proposer_recent });
+  });
+  it("E2E-X4 after waiting 24 hours: still refused, because A granted H's access", async () => {
+    const w = world().platform(A, 2000).setLevel(A, H, "admin", 100);
+    expect(await approve(w, H, A, 1)).toMatchObject({ ok: false, reason: "approver_granted_proposer", message: APPROVER_MESSAGES.approver_granted_proposer });
+  });
+  it("chain variant: A grants B, B grants H, H proposes, A approves: refused", async () => {
+    const w = world().platform(A, 2000).setLevel(A, B, "admin", 300).setLevel(B, H, "admin", 200);
+    expect(await approve(w, H, A, 1)).toMatchObject({ ok: false, reason: "approver_granted_proposer" });
+    // Through direct inserts and a re-save by H, too.
+    const w2 = world().platform(A, 2000).directInsert(A, B, 300).directInsert(B, H, 200).setLevel(B, H, "admin", 150);
+    expect(await approve(w2, H, A, 1)).toMatchObject({ ok: false, reason: "approver_granted_proposer" });
+  });
+  it("the proposer's access must be 24 hours old at proposal time, even when granted by someone independent", async () => {
+    const w = world().platform(A, 2000).platform(F, 2000).setLevel(F, H, "admin", 20);
+    expect(await approve(w, H, A, 1)).toMatchObject({ ok: false, reason: "proposer_recent" });
+    const old = world().platform(A, 2000).platform(F, 2000).setLevel(F, H, "admin", 30);
+    expect(await approve(old, H, A, 1)).toEqual({ ok: true });
+  });
+  it("an incomplete proposer history fails closed", async () => {
+    const w = world().platform(A, 2000).platform(F, 2000).setLevel(F, H, "admin", 100);
+    const r = await checkApproverIndependence({ proposerId: H, approverId: A, proposalCreatedAt: ago(1), currentRoles: w.roles.get(A)!,
+      history: async (u) => ({ grants: w.grants.get(u) ?? [], levels: w.levels.get(u) ?? [], complete: u !== F }) });
+    expect(r).toMatchObject({ ok: false, reason: "history_incomplete" });
+    expect(await approve(world().platform(A, 2000), H, A, 1)).toMatchObject({ ok: false, reason: "history_incomplete" }); // H has no recorded access
+  });
+  it("legitimate approvals between the two platform-seeded admins pass, in both directions", async () => {
+    const w = world().platform(A, 24 * 60).platform(F, 24 * 60);
+    expect(await approve(w, A, F, 2)).toEqual({ ok: true });
+    expect(await approve(w, F, A, 2)).toEqual({ ok: true });
+  });
+});
+
 describe("independent approver: server loader", () => {
   function fakeDb(tables: { roles: any[]; trigger: any[]; level: any[] }) {
     const calls: { table: string; filters: [string, unknown][]; ranges: [number, number][] }[] = [];
@@ -163,10 +208,12 @@ describe("independent approver: server loader", () => {
   it("reads trigger rows by new_value->>user_id and STAFF_LEVEL rows by entity_id, page by page", async () => {
     const { db, calls } = fakeDb({ roles: [oldRow], trigger: [triggerRow(null)], level: [] });
     await expect(assertIndependentApprover(db, A, B, "2026-12-06T10:00:00Z")).resolves.toBeUndefined();
-    const trig = calls.find((c) => c.filters.some(([k]) => k === "new_value->>user_id"))!;
+    const trig = calls.find((c) => c.filters.some(([k, v]) => k === "new_value->>user_id" && v === B))!;
     expect(trig.filters).toEqual([["entity", "user_roles"], ["action", ["INSERT", "UPDATE"]], ["new_value->>user_id", B]]);
     expect(trig.ranges).toEqual([[0, 999]]);
-    const lvl = calls.find((c) => c.filters.some(([, v]) => v === "STAFF_LEVEL"))!;
+    const lvl = calls.find((c) => c.filters.some(([, v]) => v === "STAFF_LEVEL") && c.filters.some(([, v]) => v === B))!;
+    // The proposer's history is read too (reverse direction).
+    expect(calls.some((c) => c.filters.some(([k, v]) => k === "new_value->>user_id" && v === A))).toBe(true);
     expect(lvl.filters).toEqual([["action", "STAFF_LEVEL"], ["entity", "user_roles"], ["entity_id", B]]);
   });
   it("counts a direct insert's trigger actor and throws the clear message", async () => {
@@ -180,5 +227,16 @@ describe("independent approver: server loader", () => {
     const huge = Array.from({ length: HISTORY_ROW_CAP + 10 }, (_, i) => triggerRow(null, `old-${i}`, "2026-10-01T00:00:00Z"));
     const big = fakeDb({ roles: [oldRow], trigger: [triggerRow(null), ...huge], level: [] });
     await expect(assertIndependentApprover(big.db, A, B, "2026-12-06T10:00:00Z")).rejects.toThrow(APPROVER_MESSAGES.history_incomplete);
+  });
+});
+
+describe("propose-time refusal for staff access under 24 hours", () => {
+  const db = (rows: { role: string; created_at: string }[]) => ({ from: () => { const q: any = { select: () => q, eq: async () => ({ data: rows, error: null }) }; return q; } });
+  it("refuses a proposer whose newest staff role is less than 24 hours old, with a clear message", async () => {
+    await expect(assertEstablishedProposer(db([{ role: "admin", created_at: ago(500) }, { role: "staff", created_at: ago(2) }]), H, NOW)).rejects.toThrow(PROPOSER_TOO_NEW);
+    await expect(assertEstablishedProposer(db([]), H, NOW)).rejects.toThrow(PROPOSER_TOO_NEW);
+  });
+  it("allows an established proposer", async () => {
+    await expect(assertEstablishedProposer(db([{ role: "admin", created_at: ago(25) }, { role: "staff", created_at: ago(25) }, { role: "x", created_at: ago(1) }]), H, NOW)).resolves.toBeUndefined();
   });
 });

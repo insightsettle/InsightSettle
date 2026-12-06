@@ -1190,7 +1190,10 @@ const translations: Record<string, string> = {
   "Approval refused: you made this proposal. A different admin must approve it.": "رُفض الاعتماد: أنت من قدّم هذا المقترح. يجب أن يعتمده مدير آخر.",
   "Approval refused: your staff access was granted, directly or through other staff, by the person who made this proposal. An admin whose access does not come from them must approve it.": "رُفض الاعتماد: صلاحيتك في الفريق منحها لك صاحب هذا المقترح مباشرةً أو عبر موظفين آخرين. يجب أن يعتمده مدير لا تعود صلاحيته إليه.",
   "Approval refused: your staff access must be at least 24 hours older than this proposal. Another admin must approve it.": "رُفض الاعتماد: يجب أن تكون صلاحيتك في الفريق أقدم من هذا المقترح بـ24 ساعة على الأقل. يجب أن يعتمده مدير آخر.",
-  "Approval refused: the record of how your staff access was granted is incomplete, so independence cannot be confirmed. Another admin must approve it.": "رُفض الاعتماد: سجل منح صلاحيتك في الفريق غير مكتمل، فلا يمكن التأكد من الاستقلالية. يجب أن يعتمده مدير آخر.",
+  "Approval refused: you granted the staff access of the person who made this proposal, directly or through other staff. An admin who did not grant their access must approve it.": "رُفض الاعتماد: أنت من منح صلاحية صاحب هذا المقترح، مباشرةً أو عبر موظفين آخرين. يجب أن يعتمده مدير لم يمنحه صلاحيته.",
+  "Approval refused: the person who made this proposal had held their staff access for less than 24 hours when they made it. It must be proposed again by someone whose access is at least 24 hours old.": "رُفض الاعتماد: كانت صلاحية صاحب هذا المقترح أحدث من 24 ساعة عند تقديمه. يجب أن يقدّمه من جديد شخص مضى على صلاحيته 24 ساعة على الأقل.",
+  "Approval refused: the record of how the staff access of you or the proposer was granted is incomplete, so independence cannot be confirmed. Another admin must approve it.": "رُفض الاعتماد: سجل منح صلاحيتك أو صلاحية صاحب المقترح غير مكتمل، فلا يمكن التأكد من الاستقلالية. يجب أن يعتمده مدير آخر.",
+  "Your staff access is less than 24 hours old. You can make proposals once it is 24 hours old.": "مضى على صلاحيتك في الفريق أقل من 24 ساعة. يمكنك تقديم المقترحات بعد مرور 24 ساعة عليها.",
 };
 
 const dynamicTranslations: Array<[RegExp, (...matches: string[]) => string]> = [

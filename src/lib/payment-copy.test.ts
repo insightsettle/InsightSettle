@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { translateText } from "./locale";
-import { APPROVER_MESSAGES } from "./approver-independence";
+import { APPROVER_MESSAGES, PROPOSER_TOO_NEW } from "./approver-independence";
 import { TEST_CARD_CONFIRMATION } from "./settlement.server";
 
 const arabic = (s: string) => /[؀-ۿ]/.test(s);
@@ -18,6 +18,6 @@ describe("Arabic copy for the new payment and approval messages", () => {
     }
   });
   it("approval refusal and staff level messages have Arabic", () => {
-    for (const m of [...Object.values(APPROVER_MESSAGES), "You cannot change your own staff level. Ask another admin.", "This person already has that staff level. Nothing was changed."]) expect(arabic(translateText(m))).toBe(true);
+    for (const m of [...Object.values(APPROVER_MESSAGES), "You cannot change your own staff level. Ask another admin.", "This person already has that staff level. Nothing was changed.", PROPOSER_TOO_NEW]) expect(arabic(translateText(m))).toBe(true);
   });
 });
