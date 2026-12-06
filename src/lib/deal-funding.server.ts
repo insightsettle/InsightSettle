@@ -28,6 +28,20 @@ export async function serverDeps() {
 
 export type Deps = Awaited<ReturnType<typeof serverDeps>>;
 
+/** Set only by the server after a provider payment was verified (see src/lib/finance/moyasar*.ts). */
+export type FundingOpts = { providerVerified?: boolean | undefined; paymentCreatedAt?: string | undefined };
+
+/**
+ * The time at which a funding quote must still be valid. Normally now. For a provider payment the server verified,
+ * it is the provider's own creation time of that payment: a buyer who paid before the quote expired is not refused
+ * because the confirmation arrived later. A missing, unreadable or future time falls back to now.
+ */
+export function quoteCheckTime(opts: FundingOpts, now = Date.now()): number {
+  if (!opts.providerVerified || !opts.paymentCreatedAt) return now;
+  const t = Date.parse(opts.paymentCreatedAt);
+  return Number.isFinite(t) && t <= now ? t : now;
+}
+
 /**
  * Per-milestone funding (D-43): the buyer funds the next milestone from a live quote for that milestone.
  * Same rules as whole-deal funding: one live funding per milestone, the quote is claimed once, a repeat click
@@ -38,6 +52,7 @@ async function fundNextMilestone(
   deal: any,
   data: { quoteId?: string | undefined; simulateDecline?: boolean | undefined },
   { admin, provider, notify }: Deps,
+  opts: FundingOpts = {},
 ): Promise<PaymentResult> {
   const fail = (message: string): PaymentResult => ({ ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message });
   const { data: full } = await admin.from("deals").select("*").eq("id", deal.id).single();
@@ -46,7 +61,7 @@ async function fundNextMilestone(
   if (blocked) return fail(blocked);
   if (!data.quoteId) return fail("Please request an exchange-rate quote before paying.");
   const { data: q } = await admin.from("fx_quotes").select("*").eq("id", data.quoteId).eq("deal_id", deal.id).maybeSingle();
-  if (!q || new Date(q.expires_at).getTime() <= Date.now() || q.used_at || !q.breakdown?.milestone || Number(q.breakdown.terms_version) !== Number(full.terms_version))
+  if (!q || new Date(q.expires_at).getTime() <= quoteCheckTime(opts) || q.used_at || !q.breakdown?.milestone || Number(q.breakdown.terms_version) !== Number(full.terms_version))
     return fail("Your exchange rate has expired. Please request a new quote.");
   const { nextUnfundedMilestone } = await import("@/lib/milestones.server");
   const next = await nextUnfundedMilestone(admin, deal.id);
@@ -101,7 +116,7 @@ async function fundNextMilestone(
 export type FundingInput = { dealId: string; fee?: number | undefined; quoteId?: string | undefined; simulateDecline?: boolean | undefined };
 
 /** Buyer funds the escrow. `providerVerified` is set only by the server after a provider payment was verified. */
-export async function fundDealCore(context: { supabase: any; userId: string }, data: FundingInput, opts: { providerVerified?: boolean } = {}): Promise<PaymentResult> {
+export async function fundDealCore(context: { supabase: any; userId: string }, data: FundingInput, opts: FundingOpts = {}): Promise<PaymentResult> {
   const deal = await loadDealForParty(context, data.dealId);
   const { admin, provider, notify } = await serverDeps();
   // Account support restrictions must reject before consuming a funding quote.
@@ -134,7 +149,7 @@ export async function fundDealCore(context: { supabase: any; userId: string }, d
       return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: "This payment method is temporarily unavailable. Please contact Insight support." };
   }
   if (deal.funding_mode === "per_milestone" && deal.deal_type !== "auction")
-    return fundNextMilestone(context.userId, deal, data, { admin, provider, notify });
+    return fundNextMilestone(context.userId, deal, data, { admin, provider, notify }, opts);
   if (deal.status !== "pending_funding")
     return {
       ok: false,
@@ -186,7 +201,7 @@ export async function fundDealCore(context: { supabase: any; userId: string }, d
       .eq("id", data.quoteId)
       .eq("deal_id", deal.id)
       .maybeSingle();
-    if (!q || new Date(q.expires_at).getTime() <= Date.now() || q.used_at || !q.breakdown || Number(q.breakdown.terms_version) !== Number(deal.terms_version))
+    if (!q || new Date(q.expires_at).getTime() <= quoteCheckTime(opts) || q.used_at || !q.breakdown || Number(q.breakdown.terms_version) !== Number(deal.terms_version))
       return {
         ok: false,
         status: "failed",

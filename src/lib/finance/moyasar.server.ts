@@ -96,10 +96,11 @@ export async function handleMoyasarPayment(paymentId: string, source: 'callback'
       return { id: q.id, dealId: q.deal_id, buyerId: deal.buyer_id, total: q.total, currency: q.target_currency, milestoneId: q.breakdown?.milestone?.id ?? null, routeProvider: route?.provider ?? 'manual' };
     },
     store: store(admin),
-    async fund({ dealId, quoteId, buyerId }) {
+    async fund({ dealId, quoteId, buyerId, paymentCreatedAt }) {
       // The same funding function the simulated provider uses; the provider payment was verified above.
+      // paymentCreatedAt is the provider's verified creation time: the quote must have been valid then.
       const { fundDealCore } = await import('@/lib/deal-funding.server');
-      const r = await fundDealCore({ supabase: admin, userId: buyerId }, { dealId, quoteId }, { providerVerified: true });
+      const r = await fundDealCore({ supabase: admin, userId: buyerId }, { dealId, quoteId }, { providerVerified: true, paymentCreatedAt });
       return { ok: r.ok, message: r.message, transactionId: r.transactionId };
     },
     async alertStaff(dealId, title, body) {

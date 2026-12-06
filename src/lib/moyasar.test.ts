@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { APPLYING_TAKEOVER_MS, assertTestKeys, checkPayment, checkWebhook, isTestPublishable, isTestSecret, keyState, processPayment, safeEqual, sweepUnappliedPayments, toHalalas, webhookReply, type MoyasarPayment, type PaymentDeps, type PaymentFields, type PaymentOutcome, type QuoteInfo } from './finance/moyasar';
+import { APPLYING_TAKEOVER_MS, assertTestKeys, checkPayment, checkWebhook, isTestPublishable, isTestSecret, keyState, paymentCreatedAt, processPayment, safeEqual, sweepUnappliedPayments, toHalalas, webhookReply, type MoyasarPayment, type PaymentDeps, type PaymentFields, type PaymentOutcome, type QuoteInfo } from './finance/moyasar';
 import { moyasarAdapter } from './finance/adapters/moyasar';
 import { liveFlags } from './finance/providers';
 import { SEED_PROVIDERS } from './finance/provider-config';
@@ -278,4 +278,29 @@ describe('scheduled safety net for payments that stay unapplied', () => {
   });
 });
 
+describe('paid at the provider before the quote expired', () => {
+  it("passes the provider's verified created_at into the funding path", async () => {
+    const h = timedHarness(paid({ created_at: '2026-12-05T23:30:00.000Z' }));
+    expect((await processPayment(h.deps, PAY, 'callback')).outcome).toBe('applied');
+    expect(h.calls.fundInput[0]).toEqual({ dealId: DEAL, quoteId: QUOTE, buyerId: 'buyer', paymentCreatedAt: '2026-12-05T23:30:00.000Z' });
+  });
+  it('an unreadable or future created_at is not used (the funding path then checks against now)', () => {
+    expect(paymentCreatedAt(paid({ created_at: 'not a date' }))).toBeUndefined();
+    expect(paymentCreatedAt(paid({ created_at: new Date(Date.now() + 3_600_000).toISOString() }))).toBeUndefined();
+    expect(paymentCreatedAt(paid())).toBeUndefined();
+  });
+  it('payment created after expiry is refused by the funding rules and held for review', async () => {
+    const h = timedHarness(paid({ created_at: new Date().toISOString() }), { fundOk: false });
+    expect(await processPayment(h.deps, PAY, 'callback')).toMatchObject({ outcome: 'needs_review' });
+    expect(h.rows.get(PAY)?.status).toBe('needs_review');
+  });
+  it('a duplicate payment for one quote is still held for review even with a valid created_at', async () => {
+    const h = timedHarness(paid({ created_at: new Date().toISOString() }));
+    await processPayment(h.deps, PAY, 'callback');
+    const other = '55555555-5555-4555-8555-555555555555';
+    const h2 = { ...h.deps, async fetchPayment() { return paid({ id: other, created_at: new Date().toISOString() }); } };
+    expect(await processPayment(h2, other, 'callback')).toMatchObject({ outcome: 'needs_review', reason: 'duplicate_payment_for_quote' });
+    expect(h.calls.fund).toBe(1);
+  });
+});
 

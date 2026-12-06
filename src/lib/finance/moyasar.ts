@@ -104,6 +104,15 @@ export type StoredPayment = { status: string; deal_id: string | null; transactio
 /** A claim in `applying` older than this is treated as abandoned and may be taken over by the next callback or webhook. */
 export const APPLYING_TAKEOVER_MS = 120_000;
 
+/** The provider's own creation time of a payment, when it is a readable time not in the future (small clock skew allowed). */
+export function paymentCreatedAt(p: MoyasarPayment, now = Date.now()): string | undefined {
+  const raw = p['created_at'];
+  if (typeof raw !== 'string') return undefined;
+  const t = Date.parse(raw);
+  if (!Number.isFinite(t) || t > now + 5 * 60_000) return undefined;
+  return new Date(t).toISOString();
+}
+
 /**
  * Webhook reply for an outcome. `processing` means another request holds the apply claim right now: answer non-2xx
  * so the provider retries later (the retry is idempotent and finishes or takes over a stale claim).
@@ -125,7 +134,7 @@ export type PaymentDeps = {
     otherAppliedForQuote(quoteId: string, paymentId: string): Promise<boolean>;
   };
   /** The SAME funding function the simulated provider uses. */
-  fund(input: { dealId: string; quoteId: string; buyerId: string }): Promise<{ ok: boolean; message: string; transactionId?: string | undefined }>;
+  fund(input: { dealId: string; quoteId: string; buyerId: string; paymentCreatedAt?: string | undefined }): Promise<{ ok: boolean; message: string; transactionId?: string | undefined }>;
   alertStaff?(dealId: string | null, title: string, body: string): Promise<void>;
 };
 export type PaymentOutcome = { outcome: 'applied' | 'failed' | 'pending' | 'rejected' | 'needs_review' | 'reversed' | 'processing'; dealId: string | null; transactionId?: string | null; reason?: string; idempotent?: boolean };
@@ -183,7 +192,8 @@ export async function processPayment(deps: PaymentDeps, paymentId: string, sourc
   };
   if (await deps.store.otherAppliedForQuote(quote.id, paymentId)) return review('duplicate_payment_for_quote');
   let funded: Awaited<ReturnType<PaymentDeps['fund']>>;
-  try { funded = await deps.fund({ dealId: quote.dealId, quoteId: quote.id, buyerId: quote.buyerId }); }
+  // The quote must have been valid when the buyer paid at the provider (its verified created_at), not when we apply.
+  try { funded = await deps.fund({ dealId: quote.dealId, quoteId: quote.id, buyerId: quote.buyerId, paymentCreatedAt: paymentCreatedAt(p) }); }
   catch (e) { return review(`funding_error: ${e instanceof Error ? e.message.slice(0, 200) : 'unknown'}`); }
   if (!funded.ok) return review(`funding_refused: ${funded.message.slice(0, 200)}`);
   try { await deps.store.record(paymentId, { ...base, status: 'applied', reason: null, transaction_id: funded.transactionId ?? null }); }
