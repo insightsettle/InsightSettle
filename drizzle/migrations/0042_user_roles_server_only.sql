@@ -2,7 +2,8 @@
 -- Before: the policies user_roles_insert_staff / user_roles_delete_staff and table grants let any signed-in admin
 -- insert or delete user_roles rows straight from the browser, without the STAFF_LEVEL audit row and its reason.
 -- After: browsers can only read (own roles; admins all), and setStaffRole changes a level through staff_set_level,
--- which writes the roles and the STAFF_LEVEL audit row in one transaction. Nothing else in the app writes user_roles.
+-- which writes the roles and the STAFF_LEVEL audit row in one transaction, and refuses changing one's own level or a
+-- no-op re-save of the same level. Nothing else in the app writes user_roles.
 
 DROP POLICY IF EXISTS user_roles_insert_staff ON public.user_roles;
 DROP POLICY IF EXISTS user_roles_delete_staff ON public.user_roles;
@@ -20,7 +21,8 @@ BEGIN
   IF NOT (public.has_role(_actor, 'admin') OR public.has_role(_actor, 'super_admin')) THEN RAISE EXCEPTION 'Admin only'; END IF;
   IF _level IS NULL OR _level NOT IN ('none', 'admin', 'operations', 'support', 'finance', 'viewer') THEN RAISE EXCEPTION 'Unknown staff level'; END IF;
   IF _reason IS NULL OR length(trim(_reason)) < 3 THEN RAISE EXCEPTION 'A reason is required'; END IF;
-  IF _target = _actor AND _level <> 'admin' THEN RAISE EXCEPTION 'You cannot lower your own access. Ask another admin.'; END IF;
+  -- Nobody changes their own level, in any direction (a self re-save could hide who granted the access).
+  IF _target = _actor THEN RAISE EXCEPTION 'You cannot change your own staff level. Ask another admin.'; END IF;
   -- One level change at a time, so the last-admin check cannot race.
   PERFORM pg_advisory_xact_lock(hashtext('public.staff_set_level'));
 
@@ -35,6 +37,8 @@ BEGIN
     WHEN 'support' = ANY(before_roles) THEN 'support'
     WHEN 'finance' = ANY(before_roles) THEN 'finance'
     ELSE 'operations' END;
+  -- A no-op "re-save" would only rewrite the grant history.
+  IF before_level = _level THEN RAISE EXCEPTION 'This person already has that staff level. Nothing was changed.'; END IF;
   IF before_level = 'admin' AND _level <> 'admin'
      AND (SELECT count(DISTINCT user_id) FROM public.user_roles WHERE role::text IN ('admin', 'super_admin')) <= 1 THEN
     RAISE EXCEPTION 'At least one admin must remain.';

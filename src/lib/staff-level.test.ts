@@ -57,10 +57,17 @@ describe("migration 0042: user_roles is server-only and level changes are atomic
     await expect(set(ADMIN, OTHER, "admin", "fail the audit")).rejects.toThrow("audit failed");
     expect(await roles(OTHER)).toEqual([]);
   });
-  it("keeps the existing rules: admin only, reason required, no self-lowering, last admin stays", async () => {
+  it("refuses changing one's own level in any direction, and a no-op re-save of the same level", async () => {
+    for (const level of ["viewer", "none", "admin"]) await expect(set(ADMIN, ADMIN, level)).rejects.toThrow("own staff level");
+    await expect(set(ADMIN, DEMO, "viewer")).rejects.toThrow("already has that staff level");
+    const before = (await db.query("SELECT count(*)::int AS n FROM public.audit_logs")).rows[0];
+    await expect(set(ADMIN, OTHER, "none")).rejects.toThrow("already has that staff level");
+    expect((await db.query("SELECT count(*)::int AS n FROM public.audit_logs")).rows[0]).toEqual(before);
+    expect(await roles(ADMIN)).toEqual(["admin", "staff"]);
+  });
+  it("keeps the existing rules: admin only, reason required, last admin stays", async () => {
     await expect(set(DEMO, OTHER, "admin")).rejects.toThrow("Admin only");
     await expect(set(ADMIN, OTHER, "admin", "  ")).rejects.toThrow("reason");
-    await expect(set(ADMIN, ADMIN, "viewer")).rejects.toThrow("lower your own access");
     await set(ADMIN, OTHER, "admin");
     await set(OTHER, ADMIN, "operations");
     await expect(set(ADMIN, OTHER, "none")).rejects.toThrow("Admin only");
@@ -122,5 +129,41 @@ describe("writeStaffLevel (server)", () => {
   it("recognises a missing function", () => {
     expect(isMissingFunction({ code: "PGRST202" })).toBe(true); expect(isMissingFunction({ code: "42883" })).toBe(true);
     expect(isMissingFunction({ code: "P0001", message: "Admin only" })).toBe(false); expect(isMissingFunction(null)).toBe(false);
+  });
+});
+
+describe("setStaffRole (server function)", () => {
+  async function load(rows: { user_id: string; role: string }[]) {
+    const { readFileSync } = await import("node:fs");
+    const { transpileModule, ModuleKind } = await import("typescript");
+    const levels = await import("./staff-levels");
+    const writes: unknown[] = [];
+    const admin = { from: () => { const q: any = { select: () => q, in: async () => ({ data: rows, error: null }) }; return q; } };
+    const importDependency = async (name: string) => name.endsWith("staff-auth.server") ? { requireStaffAccess: async () => admin }
+      : name.endsWith("staff-level.server") ? { writeStaffLevel: async (_a: unknown, w: unknown) => { writes.push(w); } } : {};
+    const createServerFn = () => { const chain: any = { middleware: () => chain, inputValidator: () => chain, handler: (fn: unknown) => fn }; return chain; };
+    const src = transpileModule(readFileSync(new URL("./admin.functions.ts", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/(await |\[|, )import\(/g, "$1importDependency("), { compilerOptions: { module: ModuleKind.CommonJS } }).outputText;
+    const mod: any = {};
+    new Function("exports", "createServerFn", "z", "requireSupabaseAuth", "importDependency", "levelFromRoles", "STAFF_LEVELS", "STAFF_ROLE_NAMES", src)(mod, createServerFn, {}, {}, importDependency, levels.levelFromRoles, levels.STAFF_LEVELS, levels.STAFF_ROLE_NAMES);
+    const call = (actor: string, userId: string, level: string) => mod.setStaffRole({ data: { userId, level, reason: "Fictional" }, context: { userId: actor, supabase: {} } });
+    return { call, writes };
+  }
+  const rows = [{ user_id: ADMIN, role: "admin" }, { user_id: ADMIN, role: "staff" }, { user_id: OTHER, role: "admin" }, { user_id: OTHER, role: "staff" }, { user_id: DEMO, role: "staff" }, { user_id: DEMO, role: "compliance" }];
+  it("refuses changing one's own level in any direction", async () => {
+    const { call, writes } = await load(rows);
+    for (const level of ["admin", "viewer", "none"]) await expect(call(ADMIN, ADMIN, level)).rejects.toThrow("You cannot change your own staff level");
+    expect(writes).toEqual([]);
+  });
+  it("refuses a no-op re-save of the same level", async () => {
+    const { call, writes } = await load(rows);
+    await expect(call(ADMIN, OTHER, "admin")).rejects.toThrow("already has that staff level");
+    await expect(call(ADMIN, DEMO, "viewer")).rejects.toThrow("already has that staff level");
+    await expect(call(ADMIN, "00000000-0000-4000-8000-000000000009", "none")).rejects.toThrow("already has that staff level");
+    expect(writes).toEqual([]);
+  });
+  it("a real change still goes through the atomic writer", async () => {
+    const { call, writes } = await load(rows);
+    await expect(call(ADMIN, DEMO, "admin")).resolves.toEqual({ ok: true, level: "admin" });
+    expect(writes).toMatchObject([{ actorId: ADMIN, userId: DEMO, level: "admin", before: "viewer", currentRoles: ["staff", "compliance"] }]);
   });
 });

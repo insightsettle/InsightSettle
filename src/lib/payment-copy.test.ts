@@ -17,7 +17,7 @@ describe("Arabic copy for the new payment and approval messages", () => {
       expect(ar).not.toContain("محاكا");
     }
   });
-  it("approval refusal messages have Arabic", () => {
-    for (const m of Object.values(APPROVER_MESSAGES)) expect(arabic(translateText(m))).toBe(true);
+  it("approval refusal and staff level messages have Arabic", () => {
+    for (const m of [...Object.values(APPROVER_MESSAGES), "You cannot change your own staff level. Ask another admin.", "This person already has that staff level. Nothing was changed."]) expect(arabic(translateText(m))).toBe(true);
   });
 });

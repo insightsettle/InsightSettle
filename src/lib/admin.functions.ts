@@ -99,11 +99,13 @@ export const setStaffRole = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const admin = await assertStaff(context, "admin");
-    if (data.userId === context.userId && data.level !== "admin") throw new Error("You cannot lower your own access. Ask another admin.");
+    // Nobody changes their own level, in any direction (a self re-save could hide who granted the access).
+    if (data.userId === context.userId) throw new Error("You cannot change your own staff level. Ask another admin.");
     const { data: current, error: readError } = await admin.from("user_roles").select("user_id, role").in("role", [...STAFF_ROLE_NAMES]);
     if (readError) throw readError;
     const before = levelFromRoles((current ?? []).filter((r: any) => r.user_id === data.userId).map((r: any) => String(r.role)));
     const admins = new Set((current ?? []).filter((r: any) => r.role === "admin" || r.role === "super_admin").map((r: any) => r.user_id));
+    if ((before ?? "none") === data.level) throw new Error("This person already has that staff level. Nothing was changed.");
     if (before === "admin" && data.level !== "admin" && admins.size <= 1) throw new Error("At least one admin must remain.");
     const { writeStaffLevel } = await import("@/lib/staff-level.server");
     await writeStaffLevel(admin, {

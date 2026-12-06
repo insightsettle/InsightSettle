@@ -1185,6 +1185,8 @@ const translations: Record<string, string> = {
   "Card payment confirmed by the payment provider (test mode). No real money moves.": "أكّد مزوّد الدفع الدفع بالبطاقة (وضع الاختبار). لا تتحرك أموال حقيقية.",
   "Funding confirmed by the payment provider (test mode)": "أكّد مزوّد الدفع التمويل (وضع الاختبار)",
   "Milestone funding confirmed by the payment provider (test mode)": "أكّد مزوّد الدفع تمويل المرحلة (وضع الاختبار)",
+  "You cannot change your own staff level. Ask another admin.": "لا يمكنك تغيير مستوى صلاحيتك بنفسك. اطلب ذلك من مدير آخر.",
+  "This person already has that staff level. Nothing was changed.": "لدى هذا الشخص مستوى الصلاحية هذا بالفعل. لم يتغيّر شيء.",
   "Approval refused: you made this proposal. A different admin must approve it.": "رُفض الاعتماد: أنت من قدّم هذا المقترح. يجب أن يعتمده مدير آخر.",
   "Approval refused: your staff access was granted, directly or through other staff, by the person who made this proposal. An admin whose access does not come from them must approve it.": "رُفض الاعتماد: صلاحيتك في الفريق منحها لك صاحب هذا المقترح مباشرةً أو عبر موظفين آخرين. يجب أن يعتمده مدير لا تعود صلاحيته إليه.",
   "Approval refused: your staff access must be at least 24 hours older than this proposal. Another admin must approve it.": "رُفض الاعتماد: يجب أن تكون صلاحيتك في الفريق أقدم من هذا المقترح بـ24 ساعة على الأقل. يجب أن يعتمده مدير آخر.",
