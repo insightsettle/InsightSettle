@@ -1,62 +1,109 @@
 /**
  * Independent approver rule for every two-person (four-eyes) approval: finance_records proposals and staff dispute
- * decisions. Pure, so it is unit-tested; the server loader below reads the role and grant history.
+ * decisions. The rule is pure apart from an injected history loader, so it is unit-tested; the server loader lives in
+ * approver-independence.server.ts.
  *
  * An approval is refused when:
- *  - the approver is the proposer (existing rule), or
- *  - the approver's current admin/staff access was granted by the proposer, or
- *  - the approver's admin/staff access was granted less than 24 hours before the approval.
- * This stops one admin promoting a second account, approving their own proposal with it, and removing the role again.
+ *  - the approver is the proposer;
+ *  - the approver's current staff access is not at least 24 hours older than the proposal;
+ *  - anyone in the approver's grant chain (who granted the approver, who granted that person, … up to MAX_CHAIN_DEPTH)
+ *    is the proposer. Grants are read from both kinds of audit row: the `audit_roles` trigger rows (INSERT/UPDATE on
+ *    user_roles, actor = auth.uid() of whoever wrote the row) and the STAFF_LEVEL rows written by setStaffRole;
+ *  - that history is missing, truncated or deeper than MAX_CHAIN_DEPTH (fail closed).
+ * A role row written outside the app (no actor on its trigger row and no STAFF_LEVEL row next to it) is a platform
+ * grant: it ends the chain.
  */
 export const APPROVER_COOLING_OFF_MS = 24 * 60 * 60 * 1000;
+export const MAX_CHAIN_DEPTH = 10;
+/** A STAFF_LEVEL row written within this window after a role row was inserted names who granted that row. */
+export const GRANT_MATCH_WINDOW_MS = 120_000;
+const MATCH_SKEW_MS = 5_000;
 
-/** user_roles rows of the approver (role + when the row was created). */
-export type RoleRow = { role: string; created_at: string };
-/** STAFF_LEVEL audit entries for the approver: who changed their level, when, and to what. */
-export type GrantEntry = { actor_id: string | null; created_at: string; level: string | null };
+/** Every role name that is part of a staff level. */
+export const STAFF_ROLE_SET: ReadonlySet<string> = new Set(["admin", "super_admin", "staff", "support", "finance", "compliance"]);
 
-export type IndependenceCheck =
-  | { ok: true }
-  | { ok: false; reason: "same_person" | "granted_by_proposer" | "granted_recently"; message: string; grantedAt?: string };
+/** The approver's current user_roles rows. */
+export type RoleRow = { id: string; role: string; created_at: string };
+/** An `audit_roles` trigger row (INSERT or UPDATE) that gave a role to the user. actor_id = auth.uid() of the writer, null for the server or SQL. */
+export type RoleGrant = { role_row_id: string | null; role: string; actor_id: string | null; created_at: string };
+/** A STAFF_LEVEL audit row about the user (written by setStaffRole): who set which level, and when. */
+export type LevelChange = { actor_id: string | null; created_at: string; level: string | null };
+/** complete = false when the loader could not read the whole history (for example more rows than it may read). */
+export type UserHistory = { grants: RoleGrant[]; levels: LevelChange[]; complete: boolean };
 
-const GRANTING_ROLES = new Set(["admin", "super_admin", "staff"]);
+export type IndependenceReason = "same_person" | "granted_recently" | "granted_by_proposer" | "history_incomplete";
+export type IndependenceCheck = { ok: true } | { ok: false; reason: IndependenceReason; message: string };
 
-export const APPROVER_MESSAGES = {
+export const APPROVER_MESSAGES: Record<IndependenceReason, string> = {
   same_person: "Approval refused: you made this proposal. A different admin must approve it.",
-  granted_by_proposer: "Approval refused: your staff access was granted by the person who made this proposal. An admin whose access was not granted by them must approve it.",
-  granted_recently: "Approval refused: your staff access was granted less than 24 hours ago. Another admin must approve it, or try again once your access is 24 hours old.",
-} as const;
+  granted_by_proposer: "Approval refused: your staff access was granted, directly or through other staff, by the person who made this proposal. An admin whose access does not come from them must approve it.",
+  granted_recently: "Approval refused: your staff access must be at least 24 hours older than this proposal. Another admin must approve it.",
+  history_incomplete: "Approval refused: the record of how your staff access was granted is incomplete, so independence cannot be confirmed. Another admin must approve it.",
+};
 
-const time = (s: string) => { const t = Date.parse(s); return Number.isFinite(t) ? t : NaN; };
+const time = (s: string | null | undefined) => { const t = s ? Date.parse(s) : NaN; return Number.isFinite(t) ? t : NaN; };
+const refuse = (reason: IndependenceReason): IndependenceCheck => ({ ok: false, reason, message: APPROVER_MESSAGES[reason] });
 
-export function checkApproverIndependence(input: {
+/** Who granted this role row: the trigger row's actor, plus the actor of a STAFF_LEVEL row written right after it. */
+export function grantersOf(grant: RoleGrant, levels: readonly LevelChange[]): string[] {
+  const out = new Set<string>();
+  if (grant.actor_id) out.add(grant.actor_id);
+  const at = time(grant.created_at);
+  for (const l of levels) {
+    if (!l.actor_id || !l.level || l.level === "none") continue;
+    const lt = time(l.created_at);
+    if (Number.isNaN(at) || Number.isNaN(lt) || (lt >= at - MATCH_SKEW_MS && lt <= at + GRANT_MATCH_WINDOW_MS)) out.add(l.actor_id);
+  }
+  return [...out];
+}
+
+export async function checkApproverIndependence(input: {
   proposerId: string | null | undefined;
   approverId: string;
-  roles: readonly RoleRow[];
-  grants: readonly GrantEntry[];
-  now?: number;
-}): IndependenceCheck {
-  const now = input.now ?? Date.now();
-  if (input.proposerId && input.proposerId === input.approverId)
-    return { ok: false, reason: "same_person", message: APPROVER_MESSAGES.same_person };
+  proposalCreatedAt: string | null | undefined;
+  currentRoles: readonly RoleRow[];
+  history: (userId: string) => Promise<UserHistory>;
+}): Promise<IndependenceCheck> {
+  const { proposerId, approverId } = input;
+  if (!proposerId) return refuse("history_incomplete");
+  if (proposerId === approverId) return refuse("same_person");
 
-  // Current access period: newest grant first, stop at the last removal ("none"); earlier grants no longer count.
-  const grants = [...input.grants].sort((a, b) => time(b.created_at) - time(a.created_at));
-  const current: GrantEntry[] = [];
-  for (const g of grants) { if (g.level === "none") break; current.push(g); }
-  if (input.proposerId && current.some((g) => g.actor_id === input.proposerId))
-    return { ok: false, reason: "granted_by_proposer", message: APPROVER_MESSAGES.granted_by_proposer };
+  // 1. Current access must be at least 24 hours older than the proposal.
+  const roles = input.currentRoles.filter((r) => STAFF_ROLE_SET.has(String(r.role)));
+  if (!roles.length) return refuse("history_incomplete");
+  const stamps = roles.map((r) => time(r.created_at));
+  const proposalAt = time(input.proposalCreatedAt);
+  if (stamps.some(Number.isNaN) || Number.isNaN(proposalAt)) return refuse("history_incomplete");
+  if (proposalAt - Math.max(...stamps) < APPROVER_COOLING_OFF_MS) return refuse("granted_recently");
 
-  // When was access last granted? The newest admin/staff role row or level change, whichever is later.
-  // A timestamp that cannot be read counts as "just now" (fail closed).
-  const stamps = [
-    ...input.roles.filter((r) => GRANTING_ROLES.has(String(r.role))).map((r) => time(r.created_at)),
-    ...current.map((g) => time(g.created_at)),
-  ].map((t) => (Number.isNaN(t) ? now : t));
-  if (stamps.length) {
-    const grantedAt = Math.max(...stamps);
-    if (now - grantedAt < APPROVER_COOLING_OFF_MS)
-      return { ok: false, reason: "granted_recently", message: APPROVER_MESSAGES.granted_recently, grantedAt: new Date(grantedAt).toISOString() };
+  // 2. Nobody in the grant chain may be the proposer.
+  const own = await input.history(approverId);
+  if (!own.complete) return refuse("history_incomplete");
+  const queue: { user: string; at: number; depth: number }[] = [];
+  for (const r of roles) {
+    const grants = own.grants.filter((g) => g.role_row_id === r.id);
+    if (!grants.length) return refuse("history_incomplete"); // a current role with no audit row: cannot tell who granted it
+    for (const g of grants) for (const a of grantersOf(g, own.levels)) {
+      if (a === proposerId) return refuse("granted_by_proposer");
+      queue.push({ user: a, at: time(g.created_at), depth: 1 });
+    }
+  }
+  const seen = new Map<string, number>();
+  while (queue.length) {
+    const item = queue.shift()!;
+    if (item.user === approverId) continue;
+    if ((seen.get(item.user) ?? -Infinity) >= item.at) continue;
+    seen.set(item.user, item.at);
+    if (item.depth > MAX_CHAIN_DEPTH || Number.isNaN(item.at)) return refuse("history_incomplete");
+    const h = await input.history(item.user);
+    if (!h.complete) return refuse("history_incomplete");
+    // Every staff grant this granter had received by the time they granted (any period: conservative).
+    const grants = h.grants.filter((g) => STAFF_ROLE_SET.has(String(g.role)) && !(time(g.created_at) > item.at + MATCH_SKEW_MS));
+    if (!grants.length) return refuse("history_incomplete");
+    for (const g of grants) for (const a of grantersOf(g, h.levels)) {
+      if (a === proposerId) return refuse("granted_by_proposer");
+      queue.push({ user: a, at: time(g.created_at), depth: item.depth + 1 });
+    }
   }
   return { ok: true };
 }

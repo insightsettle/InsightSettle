@@ -1186,8 +1186,9 @@ const translations: Record<string, string> = {
   "Funding confirmed by the payment provider (test mode)": "أكّد مزوّد الدفع التمويل (وضع الاختبار)",
   "Milestone funding confirmed by the payment provider (test mode)": "أكّد مزوّد الدفع تمويل المرحلة (وضع الاختبار)",
   "Approval refused: you made this proposal. A different admin must approve it.": "رُفض الاعتماد: أنت من قدّم هذا المقترح. يجب أن يعتمده مدير آخر.",
-  "Approval refused: your staff access was granted by the person who made this proposal. An admin whose access was not granted by them must approve it.": "رُفض الاعتماد: صلاحيتك في الفريق منحها لك صاحب هذا المقترح. يجب أن يعتمده مدير لم يمنحه صاحب المقترح صلاحيته.",
-  "Approval refused: your staff access was granted less than 24 hours ago. Another admin must approve it, or try again once your access is 24 hours old.": "رُفض الاعتماد: مُنحت صلاحيتك في الفريق قبل أقل من 24 ساعة. يجب أن يعتمده مدير آخر، أو أعد المحاولة بعد مرور 24 ساعة على منح الصلاحية.",
+  "Approval refused: your staff access was granted, directly or through other staff, by the person who made this proposal. An admin whose access does not come from them must approve it.": "رُفض الاعتماد: صلاحيتك في الفريق منحها لك صاحب هذا المقترح مباشرةً أو عبر موظفين آخرين. يجب أن يعتمده مدير لا تعود صلاحيته إليه.",
+  "Approval refused: your staff access must be at least 24 hours older than this proposal. Another admin must approve it.": "رُفض الاعتماد: يجب أن تكون صلاحيتك في الفريق أقدم من هذا المقترح بـ24 ساعة على الأقل. يجب أن يعتمده مدير آخر.",
+  "Approval refused: the record of how your staff access was granted is incomplete, so independence cannot be confirmed. Another admin must approve it.": "رُفض الاعتماد: سجل منح صلاحيتك في الفريق غير مكتمل، فلا يمكن التأكد من الاستقلالية. يجب أن يعتمده مدير آخر.",
 };
 
 const dynamicTranslations: Array<[RegExp, (...matches: string[]) => string]> = [
