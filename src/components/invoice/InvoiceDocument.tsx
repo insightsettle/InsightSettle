@@ -1,5 +1,5 @@
 import { forwardRef } from "react";
-import { countryLabel, type FeeInvoice } from "@/lib/fee-invoice";
+import { CREDIT_REASON_LABEL, countryLabel, invoiceTitle, type FeeInvoice } from "@/lib/fee-invoice";
 import { formatMoney } from "@/lib/money";
 
 /**
@@ -34,7 +34,8 @@ export const InvoiceDocument = forwardRef<HTMLDivElement, { inv: FeeInvoice; dea
     const [countryEn, countryAr] = countryLabel(inv.billTo.country);
     const rate = `${Math.round(inv.vatRate * 1000) / 10}%`;
     const issued = new Date(inv.issuedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
-    const title = inv.kind === "standard" ? ["فاتورة ضريبية", "Tax invoice"] : ["فاتورة ضريبية مبسطة", "Simplified tax invoice"];
+    const t = invoiceTitle(inv);
+    const title = [t.ar, t.en];
     const role = inv.party === "buyer" ? ["الطرف الدافع", "Paying party"] : ["الطرف المستلم", "Receiving party"];
     const money = (n: number) => formatMoney(n, inv.currency);
     const cell = { padding: "8px 10px", fontSize: 11.5, color: C.ink, borderTop: `1px solid ${C.line}` } as const;
@@ -59,7 +60,9 @@ export const InvoiceDocument = forwardRef<HTMLDivElement, { inv: FeeInvoice; dea
             <div style={{ marginTop: 4 }}><Pair ar="رمز الفاتورة" en="Invoice QR" size={10} align="left" /></div>
           </div>
           <div style={{ flex: 1 }}>
-            <KV ar="رقم الفاتورة" en="Invoice number" value={inv.number} strong />
+            <KV ar={inv.creditNoteOf ? "رقم الإشعار الدائن" : "رقم الفاتورة"} en={inv.creditNoteOf ? "Credit note number" : "Invoice number"} value={inv.number} strong />
+            {inv.creditNoteOf && <KV ar="يصحّح الفاتورة" en="Corrects invoice" value={inv.creditNoteOf} />}
+            {inv.creditReason && <KV ar={`السبب: ${CREDIT_REASON_LABEL[inv.creditReason][1]}`} en={`Reason: ${CREDIT_REASON_LABEL[inv.creditReason][0]}`} value="" />}
             <KV ar="تاريخ ووقت الإصدار" en="Issue date and time" value={issued} />
             <KV ar="مرجع الصفقة" en="Deal reference" value={dealRef} />
             {milestone && <KV ar={`المرحلة ${milestone.seq}`} en={`Milestone ${milestone.seq}`} value={milestone.title} />}

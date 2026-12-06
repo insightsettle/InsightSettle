@@ -270,7 +270,7 @@ export const setDealStatus = createServerFn({ method: "POST" })
     const admin = await assertStaff(context, "finance");
     // IC-2 / K-8: a staff status change may only flag a deal; every money status comes from the provider or a dispute decision.
     if (!["under_review", "disputed"].includes(data.status))
-      throw new Error("The status control cannot move money. Use the dispute decision, cancellation review or provider confirmation.");
+      throw new Error("The status control cannot move money. Use the dispute decision, the cancellation review (Disputes › Cancellation reviews) or provider confirmation.");
     const { error } = await admin
       .from("deals")
       .update({
@@ -458,28 +458,20 @@ export const getPlatformSummary = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const admin = await assertStaff(context);
-    const [users, kyc, dealsRes, txRes, disputesRes, quotesRes] = await Promise.all([
+    const [users, kyc, dealsRes, disputesRes] = await Promise.all([
       admin.from("profiles").select("id", { count: "exact", head: true }),
       admin.from("profiles").select("id", { count: "exact", head: true }).eq("verification_status", "pending"),
       admin
         .from("deals")
         .select("id, ref, title, amount, currency, status, created_at, released_at")
         .order("created_at", { ascending: false }),
-      admin.from("deal_transactions").select("kind, amount, fee, status, created_at"),
       admin.from("disputes").select("id, deal_id, reason, status, created_at"),
-      admin.from("fx_quotes").select("fx_spread, used_at").not("used_at", "is", null),
     ]);
     const deals = (dealsRes.data ?? []) as any[];
-    const tx = ((txRes.data ?? []) as any[]).filter((t) => t.status === "succeeded");
     const disputes = (disputesRes.data ?? []) as any[];
-    const funding = tx.filter((t) => t.kind === "funding");
-    const months: Record<string, { month: string; value: number; fees: number }> = {};
-    for (const t of funding) {
-      const m = String(t.created_at).slice(0, 7);
-      months[m] ??= { month: m, value: 0, fees: 0 };
-      months[m].value += Number(t.amount);
-      months[m].fees += Number(t.fee ?? 0);
-    }
+    // Revenue from the ledger, per currency (never summed across currencies) plus a labelled SAR conversion.
+    const { loadRevenueReport } = await import("@/lib/revenue-report.server");
+    const revenue = await loadRevenueReport(admin);
     const released = deals.filter((d) => d.released_at);
     const releaseDays = released.map(
       (d) => (new Date(d.released_at).getTime() - new Date(d.created_at).getTime()) / 86_400_000,
@@ -487,18 +479,24 @@ export const getPlatformSummary = createServerFn({ method: "GET" })
     const statusCounts: Record<string, number> = {};
     for (const d of deals) statusCounts[d.status] = (statusCounts[d.status] ?? 0) + 1;
     const refs = Object.fromEntries(deals.map((d) => [d.id, d.ref]));
+    const sumByCurrency = (rows: any[]) => {
+      const out: Record<string, number> = {};
+      for (const d of rows) out[d.currency] = (out[d.currency] ?? 0) + Number(d.amount);
+      return out;
+    };
     return {
       userCount: users.count ?? 0,
       pendingKyc: kyc.count ?? 0,
       dealCount: deals.length,
-      dealVolume: deals.reduce((s, d) => s + Number(d.amount), 0),
+      /** Deal values per deal currency (not summed across currencies). */
+      dealVolumeByCurrency: sumByCurrency(deals),
       disputed: deals.filter((d) => d.status === "disputed").length,
-      fundedVolume: funding.reduce((s, t) => s + Number(t.amount), 0),
-      feeRevenue: funding.reduce((s, t) => s + Number(t.fee ?? 0), 0),
-      marginRevenue: ((quotesRes.data ?? []) as any[]).reduce((s, q) => s + Number(q.fx_spread ?? 0), 0),
-      heldFunds: deals
-        .filter((d) => ["held", "delivered", "under_review", "disputed"].includes(d.status))
-        .reduce((s, d) => s + Number(d.amount), 0),
+      /** Insight fee revenue ex-VAT (ledger), VAT pass-through, provider FX spread (not Insight's) and funded volume. */
+      revenue,
+      /** SAR equivalents at the stored fx_rates (labelled conversions, not amounts received in SAR). */
+      fundedVolumeSar: revenue.sar.fundedVolume,
+      feeRevenueSar: revenue.sar.feeRevenue,
+      heldFundsByCurrency: sumByCurrency(deals.filter((d) => ["held", "delivered", "under_review", "disputed"].includes(d.status))),
       releasedCount: deals.filter((d) => d.status === "released").length,
       avgReleaseDays: releaseDays.length ? releaseDays.reduce((a, b) => a + b, 0) / releaseDays.length : null,
       openDisputes: disputes.filter((d) => d.status !== "resolved").length,
@@ -506,7 +504,7 @@ export const getPlatformSummary = createServerFn({ method: "GET" })
       openDisputeList: disputes
         .filter((d) => d.status !== "resolved")
         .map((d) => ({ id: d.id as string, ref: refs[d.deal_id] ?? "", reason: d.reason as string, createdAt: d.created_at as string })),
-      monthly: Object.values(months).sort((a, b) => b.month.localeCompare(a.month)).slice(0, 6),
+      monthly: revenue.monthly.slice(0, 12),
       statusCounts,
       recentDeals: deals.slice(0, 15).map((d) => ({
         ref: d.ref as string,
@@ -551,32 +549,18 @@ export const getReportData = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const db = await assertStaff(context);
-    const [{ data: deals, error: e1 }, { data: tx, error: e2 }] = await Promise.all([
-      db.from("deals").select("ref,title,amount,currency,status,buyer_id,seller_id,created_at,released_at").order("created_at", { ascending: false }),
-      db.from("deal_transactions").select("kind,amount,fee,currency,status,created_at"),
-    ]);
+    const { data: deals, error: e1 } = await db.from("deals").select("ref,title,amount,currency,status,buyer_id,seller_id,created_at,released_at").order("created_at", { ascending: false });
     if (e1) throw e1;
-    if (e2) throw e2;
     const emails = await emailMap(db);
-    const months: Record<string, { month: string; volume: number; fees: number; count: number }> = {};
-    for (const t of tx ?? []) {
-      if (t.status !== "succeeded") continue;
-      const m = String(t.created_at).slice(0, 7);
-      months[m] ??= { month: m, volume: 0, fees: 0, count: 0 };
-      if (t.kind !== "funding" && t.kind !== "release") continue;
-      // Volume and fees are counted once, on the funding that brought money in; releases count as transactions.
-      if (t.kind === "funding") {
-        months[m].volume += Number(t.amount);
-        months[m].fees += Number(t.fee ?? 0);
-      }
-      months[m].count += 1;
-    }
+    const { loadRevenueReport } = await import("@/lib/revenue-report.server");
+    const revenue = await loadRevenueReport(db);
     return {
       deals: (deals ?? []).map((d: any) => ({
         ref: d.ref, title: d.title, amount: Number(d.amount), currency: d.currency, status: d.status,
         buyer: d.buyer_id ? (emails[d.buyer_id] ?? "") : "", seller: d.seller_id ? (emails[d.seller_id] ?? "") : "",
         createdAt: d.created_at, releasedAt: d.released_at ?? "",
       })),
-      revenue: Object.values(months).sort((a, b) => b.month.localeCompare(a.month)),
+      /** Per month and currency; see revenue-report.ts for what each figure is (and is not). */
+      revenue,
     };
   });

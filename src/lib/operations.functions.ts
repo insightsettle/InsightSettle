@@ -75,6 +75,11 @@ export const openDisputeCase = createServerFn({ method: "POST" })
     const { data: open } = await openQ.limit(1).maybeSingle();
     if (open) throw new Error(milestone ? "A dispute is already open on this milestone." : "A dispute is already open on this deal.");
 
+    if (!milestone) {
+      const { cancellationBlocksRelease } = await import("@/lib/cancellation-review.server");
+      if (await cancellationBlocksRelease(db, deal.id))
+        throw new Error("Insight is reviewing a cancellation request on this deal. Wait for that decision before opening a dispute.");
+    }
     const now = Date.now();
     const { data: dispute, error } = await db
       .from("disputes")
@@ -337,6 +342,13 @@ export const cancelDeal = createServerFn({ method: "POST" })
     }
 
     if (deal.status === "held") {
+      // Recorded for the staff cancellation review (Disputes › Cancellation reviews): a refund needs two staff approvals.
+      const { recordCancellationRequest, moneyMovingOut } = await import("@/lib/cancellation-review.server");
+      if (await moneyMovingOut(db, deal.id)) throw new Error("A release or refund is already in progress on this deal, so it can no longer be cancelled.");
+      const recorded = await recordCancellationRequest(db, {
+        dealId: deal.id, userId: context.userId, side: deal.buyer_id === context.userId ? "buyer" : "seller", reason: data.reason,
+      });
+      if (recorded === "exists") throw new Error("A cancellation request is already open on this deal. Insight is reviewing it.");
       await db.from("deal_events").insert({
         deal_id: deal.id,
         actor_id: context.userId,
@@ -347,13 +359,46 @@ export const cancelDeal = createServerFn({ method: "POST" })
       await notify.notifyUsers(db, {
         dealId: deal.id,
         title: `Cancellation to review — ${deal.ref}`,
-        body: "Funds are secured and the item has not shipped. Apply the agreed cancellation terms.",
+        body: "Funds are secured and the item has not shipped. Review it under Disputes › Cancellation reviews; a refund needs two staff approvals.",
         kind: "deal",
         recipients: await notify.staffUserIds(db),
       });
       return { status: "requested" as const };
     }
     throw new Error("This deal can no longer be cancelled.");
+  });
+
+/** Staff console: cancellation requests on funded deals (open first), with the refund and the fee at stake. */
+export const listCancellationReviews = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    await requireStaff(context);
+    const { db } = await admin();
+    const { listCancellationReviewsCore } = await import("@/lib/cancellation-review.server");
+    return listCancellationReviewsCore(db);
+  });
+
+/**
+ * Staff cancellation review: "refund" proposes (first staff member) or approves (a second, independent one) the
+ * cancellation with a full refund to the buyer; "reject" declines the request and moves no money.
+ */
+export const decideCancellation = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((i: { requestId: string; action: "refund" | "reject"; insightFault?: boolean; note: string; proposalVersion?: number }) =>
+    z.object({
+      requestId: z.string().uuid(),
+      action: z.enum(["refund", "reject"]),
+      insightFault: z.boolean().optional().default(false),
+      /** Approval only: the proposal version the approver reviewed. */
+      proposalVersion: z.number().int().min(0).optional(),
+      note: z.string().trim().min(5).max(2000),
+    }).parse(i),
+  )
+  .handler(async ({ data, context }) => {
+    await requireStaff(context, "finance");
+    const { db, notify } = await admin();
+    const { decideCancellationCore } = await import("@/lib/cancellation-review.server");
+    return decideCancellationCore(db, notify, context.userId, data);
   });
 
 /** Staff operational actions with audit trail. */
@@ -407,7 +452,7 @@ export const staffAction = createServerFn({ method: "POST" })
     if (data.action === "cancel") {
       if (deal.status !== "pending_funding") throw new Error("Staff can cancel only a deal that is still waiting for funding.");
       const { data: money } = await db.from("deal_transactions").select("id").eq("deal_id", deal.id).in("status", ["pending", "processing", "succeeded"]).limit(1);
-      if (money?.length) throw new Error("This deal has a recorded payment; use the refund flow instead.");
+      if (money?.length) throw new Error("This deal has a recorded payment. A funded deal is cancelled with a refund through the cancellation review (two staff approvals) after a party asks to cancel, or through a dispute decision.");
       await db.from("deals").update({ status: "cancelled", cancelled_at: new Date().toISOString() }).eq("id", deal.id);
       await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Deal cancelled by Insight (no money moved)", note: data.note });
       await log("deals", deal.id, { status: "cancelled", note: data.note });

@@ -109,6 +109,11 @@ export const requestFundsRelease = createServerFn({ method: "POST" })
         message: "Funds can only be released while they are protected in escrow.",
       };
 
+    // (c) Like an open dispute, an open cancellation review freezes the release (the database also refuses it, 0048).
+    const { cancellationBlocksRelease, RELEASE_PAUSED_MESSAGE } = await import("./cancellation-review.server");
+    if (await cancellationBlocksRelease(admin, deal.id))
+      return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: RELEASE_PAUSED_MESSAGE };
+
     if (deal.deal_type === 'auction') {
       const { createAuctionRelease } = await import('./auction-settlement.server');
       const { data: inspection } = await admin.from('deals').select('status,frozen,auto_release_at').eq('id', deal.id).single();
@@ -137,6 +142,9 @@ export const requestFundsRelease = createServerFn({ method: "POST" })
       })
       .select()
       .maybeSingle();
+    // The database guard (0048) refuses a release that races a cancellation approval.
+    if (error && /cancellation request/i.test(String(error.message ?? "")))
+      return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: RELEASE_PAUSED_MESSAGE };
     if (error) throw error;
 
     await admin.from("deal_events").insert({

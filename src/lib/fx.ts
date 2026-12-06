@@ -2,8 +2,10 @@
  * Currency conversion model (sample data).
  * Deals can be priced in the supplier's currency while the buyer pays in SAR.
  * `baseRate` is the mid-market rate in SAR per 1 unit of the supplier currency.
- * The platform quotes the buyer a slightly higher rate; the difference is platform revenue
- * and is never shown to the customer.
+ * FX-B (decided): the executing payment provider converts and quotes the buyer a slightly higher rate;
+ * that difference is the provider's FX spread, kept by the provider. It is NOT Insight revenue: Insight's
+ * only income is its disclosed service fee (no FX fee, no share of the spread), and refunds re-convert
+ * with no Insight margin. Live pricing is in src/lib/fees.ts (payInQuote, ledger account provider_fx_spread).
  */
 export const SPREAD = 0.0105;
 
@@ -43,12 +45,12 @@ export type FxQuote = {
   /** Rate quoted to the buyer, SAR per 1 unit. */
   customerRate: number;
   spread: number;
-  /** What the platform pays at mid-market, in SAR. */
+  /** The conversion at mid-market, in SAR. */
   baseCostSAR: number;
   /** What the buyer pays, in SAR. */
   customerChargeSAR: number;
-  /** Platform revenue from the rate difference, in SAR. Internal only. */
-  profitSAR: number;
+  /** The rate difference, in SAR: the payment provider's FX spread (FX-B), not Insight revenue. */
+  providerSpreadSAR: number;
 };
 
 export function quoteFx(amountForeign: number, currency: FxCurrency, spread = SPREAD): FxQuote {
@@ -64,7 +66,7 @@ export function quoteFx(amountForeign: number, currency: FxCurrency, spread = SP
     spread,
     baseCostSAR,
     customerChargeSAR,
-    profitSAR: customerChargeSAR - baseCostSAR,
+    providerSpreadSAR: customerChargeSAR - baseCostSAR,
   };
 }
 

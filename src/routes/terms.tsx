@@ -39,7 +39,7 @@ const sections = [
   },
   {
     h: "5. Fees",
-    p: "The escrow fee is shown before the deal is funded and is charged to the party agreed in the deal. Currency conversion, where used, includes a margin shown in the final amount.",
+    p: "The escrow fee is shown before the deal is funded and is charged to the party agreed in the deal. Currency conversion, where used, is carried out by the payment provider at its rate; the provider's spread is included in the final amount shown. Insight earns no currency margin.",
   },
   {
     h: "6. Prohibited use",

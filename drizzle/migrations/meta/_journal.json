@@ -225,6 +225,41 @@
       "when": 1796518043564,
       "tag": "0043_strip_card_details_from_provider_payloads",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796518103564,
+      "tag": "0044_seed_vat_rates",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796518163564,
+      "tag": "0045_seed_auction_fee_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796518223564,
+      "tag": "0046_fee_credit_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796518283564,
+      "tag": "0047_cancellation_reviews",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796518343564,
+      "tag": "0048_cancellation_release_guard",
+      "breakpoints": true
     }
   ]
 }

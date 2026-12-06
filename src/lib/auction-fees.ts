@@ -1,4 +1,4 @@
-import { dealFee, type FeeSchedule } from '@/lib/fees';
+import { capInCurrency, dealFee, type FeeSchedule } from '@/lib/fees';
 import { roundMoney } from '@/lib/money';
 import { z } from 'zod';
 export const auctionSettingsSchema = z.object({
@@ -15,5 +15,7 @@ export function auctionFee(amount: number, currency: string, usdPerUnit: number,
   if (settings.mode === 'fixed') return roundMoney(settings.fixed_usd / usdPerUnit, currency);
   let usd = Math.max(amount * usdPerUnit * settings.percent / 100, settings.min_usd);
   if (settings.max_usd != null) usd = Math.min(usd, settings.max_usd);
-  return roundMoney(usd / usdPerUnit, currency);
+  const fee = roundMoney(usd / usdPerUnit, currency);
+  // Clamp in the cap's own currency (USD) so rounding never lifts the converted fee above max_usd.
+  return settings.max_usd != null ? Math.min(fee, capInCurrency(settings.max_usd, usdPerUnit, currency)) : fee;
 }

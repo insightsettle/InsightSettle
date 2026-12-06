@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { InvoiceDocument, downloadInvoicesPdf } from "@/components/invoice/InvoiceDocument";
-import { countryLabel, zatcaTlv, type FeeInvoice } from "@/lib/fee-invoice";
+import { CREDIT_REASON_LABEL, countryLabel, invoiceTitle, zatcaTlv, type FeeInvoice } from "@/lib/fee-invoice";
 import { getFeeInvoices, type FeeInvoiceView } from "@/lib/fee-invoice.functions";
 import { useLocale } from "@/lib/locale";
 import { formatMoney } from "@/lib/money";
@@ -58,7 +58,7 @@ function InvoiceSheet({ inv, view }: { inv: FeeInvoice; view: FeeInvoiceView }) 
   const [countryEn, countryAr] = countryLabel(inv.billTo.country);
   const rate = `${(inv.vatRate * 100).toFixed(inv.vatRate * 100 % 1 ? 1 : 0)}%`;
   const issued = new Date(inv.issuedAt);
-  const title = inv.kind === "standard" ? { ar: "فاتورة ضريبية", en: "Tax invoice" } : { ar: "فاتورة ضريبية مبسطة", en: "Simplified tax invoice" };
+  const title = invoiceTitle(inv);
   const payerRole = inv.party === "buyer" ? { ar: "الطرف الدافع", en: "Paying party" } : { ar: "الطرف المستلم", en: "Receiving party" };
 
   return (
@@ -77,7 +77,9 @@ function InvoiceSheet({ inv, view }: { inv: FeeInvoice; view: FeeInvoiceView }) 
 
       <div className="relative grid gap-6 p-6 sm:grid-cols-[minmax(0,1fr)_auto] print:grid-cols-[minmax(0,1fr)_auto] print:gap-4 print:p-4">
         <div className="grid min-w-0 gap-1 text-sm">
-          <Row ar="رقم الفاتورة" en="Invoice number" value={inv.number} strong />
+          <Row ar={inv.creditNoteOf ? "رقم الإشعار الدائن" : "رقم الفاتورة"} en={inv.creditNoteOf ? "Credit note number" : "Invoice number"} value={inv.number} strong />
+          {inv.creditNoteOf && <Row ar="يصحّح الفاتورة" en="Corrects invoice" value={inv.creditNoteOf} />}
+          {inv.creditReason && <Row ar="السبب" en="Reason" value={<Bi ar={CREDIT_REASON_LABEL[inv.creditReason][1]} en={CREDIT_REASON_LABEL[inv.creditReason][0]} />} />}
           <Row ar="تاريخ ووقت الإصدار" en="Issue date and time" value={issued.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })} />
           <Row ar="مرجع الصفقة" en="Deal reference" value={view.deal.ref} />
           {milestone && <Row ar={`المرحلة ${milestone.seq}`} en={`Milestone ${milestone.seq}`} value={milestone.title} />}

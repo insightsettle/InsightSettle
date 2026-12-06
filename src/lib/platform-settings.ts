@@ -9,7 +9,7 @@ export type RateRow = {
   name: string;
   /** Mid-market rate, SAR per 1 unit. */
   baseRate: number;
-  /** Margin added on top of the base rate for the customer quote. */
+  /** The payment provider's FX spread on top of the base rate for the customer quote (FX-B: kept by the provider, not Insight revenue). */
   spread: number;
   updatedAt: string;
   /** Inactive currencies are hidden from user currency choices. */
@@ -301,7 +301,8 @@ export function rateQuote(row: RateRow, amountForeign: number) {
   const rate = customerRate(row);
   const baseCost = amountForeign * row.baseRate;
   const charge = amountForeign * rate;
-  return { rate, baseCost, charge, profit: charge - baseCost };
+  // FX-B: the difference is the provider's spread, not Insight revenue.
+  return { rate, baseCost, charge, providerSpread: charge - baseCost };
 }
 
 export function daysSince(iso: string) {
