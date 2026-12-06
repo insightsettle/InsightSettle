@@ -11,6 +11,7 @@ describe("FX-B wording", () => {
       const src = read(file);
       expect(src, file).not.toMatch(/difference is platform revenue/i);
       expect(src, file).not.toMatch(/Currency margin revenue/i);
+      expect(src, file).not.toMatch(/currency conversion margin/i);
       expect(src, file).not.toMatch(/includes a margin shown/i);
       expect(src, file).not.toMatch(/profitSAR/);
     }

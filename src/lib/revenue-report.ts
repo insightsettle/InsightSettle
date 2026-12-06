@@ -90,10 +90,18 @@ export function buildRevenueReport(input: {
     .map(([k, f]) => {
       const [m, currency] = k.split("|") as [string, string];
       const r = rate[currency] ?? null;
-      const figures = round(f, currency);
-      return { month: m, currency, ...figures, transactions: f.transactions, sarRate: r, sar: r == null ? null : toSar(figures, r) };
+      return { month: m, currency, ...round(f, currency), transactions: f.transactions, sarRate: r, sar: null as RevenueFigures | null };
     })
     .sort((a, z) => z.month.localeCompare(a.month) || a.currency.localeCompare(z.currency));
+  // SAR equivalents per month: each currency's SAR total (exactly the one in the headline) is split across its months in
+  // whole halalas (largest remainder), so monthly rows and the CSV add up to the headline to the halala.
+  for (const c of byCurrency) {
+    if (c.sarRate == null) continue;
+    const rows = monthly.filter((m) => m.currency === c.currency);
+    const target = toSar(c, c.sarRate);
+    const parts = Object.fromEntries((Object.keys(target) as (keyof RevenueFigures)[]).map((key) => [key, allocateCents(rows.map((m) => m[key] * c.sarRate!), target[key])])) as Record<keyof RevenueFigures, number[]>;
+    rows.forEach((m, i) => { m.sar = { fundedVolume: parts.fundedVolume[i]!, feeRevenue: parts.feeRevenue[i]!, vatCollected: parts.vatCollected[i]!, providerFxSpread: parts.providerFxSpread[i]! }; });
+  }
 
   let provisional: RevenueReport["provisional"] = null;
   if (input.providerCosts) {
@@ -105,9 +113,31 @@ export function buildRevenueReport(input: {
   return { byCurrency, sar: { ...round(sar, "SAR"), missingRates }, monthly, provisional };
 }
 
-/** CSV rows that add up to the figures on screen: one row per month and currency, with the SAR conversion used. */
+/** Splits `target` (SAR, 2 dp) across `raw` amounts in whole halalas so the parts add up to exactly the target. */
+export function allocateCents(raw: number[], target: number): number[] {
+  const t = Math.round(target * 100);
+  const cents = raw.map((v) => v * 100);
+  const base = cents.map((v) => Math.floor(v + 1e-6));
+  let left = t - base.reduce((a, b) => a + b, 0);
+  const order = cents.map((v, i) => [v - base[i]!, i] as const).sort((a, z) => (left >= 0 ? z[0] - a[0] : a[0] - z[0]));
+  for (let k = 0; left !== 0 && order.length; k = (k + 1) % order.length) { const i = order[k]![1]; base[i]! += left > 0 ? 1 : -1; left += left > 0 ? -1 : 1; }
+  return base.map((v) => v / 100);
+}
+
+/**
+ * CSV rows that add up to the figures on screen: one row per month and currency, with the SAR conversion used, then a
+ * TOTAL row whose SAR columns are exactly the headline figures (same total, same rounding).
+ */
 export function revenueCsvRows(report: RevenueReport) {
-  return report.monthly.map((m) => ({
+  const total = {
+    month: "TOTAL",
+    currency: `SAR equivalent (all currencies${report.sar.missingRates.length ? `; not converted: ${report.sar.missingRates.join(" ")}` : ""})`,
+    funded_volume: "", insight_fee_revenue_ex_vat: "", vat_collected_pass_through: "", provider_fx_spread_kept_by_provider_not_insight_revenue: "",
+    transactions: report.monthly.reduce((s, m) => s + m.transactions, 0), sar_per_unit_stored_rate: "",
+    funded_volume_sar_equivalent: report.sar.fundedVolume, insight_fee_revenue_sar_equivalent: report.sar.feeRevenue,
+    vat_collected_sar_equivalent: report.sar.vatCollected, provider_fx_spread_sar_equivalent: report.sar.providerFxSpread,
+  };
+  return [...report.monthly.map((m) => ({
     month: m.month,
     currency: m.currency,
     funded_volume: m.fundedVolume,
@@ -120,5 +150,5 @@ export function revenueCsvRows(report: RevenueReport) {
     insight_fee_revenue_sar_equivalent: m.sar?.feeRevenue ?? "",
     vat_collected_sar_equivalent: m.sar?.vatCollected ?? "",
     provider_fx_spread_sar_equivalent: m.sar?.providerFxSpread ?? "",
-  }));
+  }) as Record<string, string | number>), total];
 }

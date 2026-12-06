@@ -88,7 +88,8 @@ function AdminOverview() {
     <Card><CardContent className="p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><h3 className="font-semibold">{text("Insight fee revenue (ex-VAT)", "إيرادات رسوم إنسايت (دون الضريبة)")}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">{text("From the ledger, net of credit notes and fee refunds. SAR equivalent at the stored currency rates.", "من دفتر القيود بعد خصم الإشعارات الدائنة والرسوم المردودة. ما يعادلها بالريال بأسعار العملات المخزنة.")}</p></div>
+          <p className="mt-1 text-xs text-muted-foreground">{text("From the ledger, net of credit notes and fee refunds. SAR equivalent at the stored currency rates.", "من دفتر القيود بعد خصم الإشعارات الدائنة والرسوم المردودة. ما يعادلها بالريال بأسعار العملات المخزنة.")}</p>
+          {live && live.revenue.sar.missingRates.length > 0 && <p role="status" className="mt-1 text-xs text-warning">{text("Not converted (no stored rate):", "لم تُحوّل (لا يوجد سعر مخزن):")} <bdi>{live.revenue.sar.missingRates.join(", ")}</bdi></p>}</div>
         <Button asChild size="sm" variant="outline"><Link to="/console/reports">{text("Reports", "التقارير")}<ArrowUpRight /></Link></Button>
       </div>
       <p className="mt-3 text-2xl font-semibold tabular-nums">{live ? <bdi>{formatMoney(live.revenue.sar.feeRevenue, "SAR")}</bdi> : (query.isPending ? <Shimmer className="h-8 w-24" /> : "—")}</p>

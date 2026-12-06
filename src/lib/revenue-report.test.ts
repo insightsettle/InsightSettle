@@ -87,7 +87,26 @@ describe("revenue report", () => {
       expect(roundMoney(mine.reduce((s, x) => s + x.provider_fx_spread_kept_by_provider_not_insight_revenue, 0), c.currency)).toBe(c.providerFxSpread);
     }
     expect(Object.keys(csv[0]!)).toContain("vat_collected_pass_through");
-    expect(csv.map((x) => `${x.month} ${x.currency}`)).toEqual(["2026-12 KWD", "2026-11 AED", "2026-11 BHD", "2026-10 SAR"]);
+    expect(csv.map((x) => `${x.month} ${x.currency}`.slice(0, 13))).toEqual(["2026-12 KWD", "2026-11 AED", "2026-11 BHD", "2026-10 SAR", "TOTAL SAR equ"]);
+  });
+
+  it("the CSV SAR column uses exactly the headline total and rounding (QA)", () => {
+    // Many small months in a 3-decimal currency: per-row rounding alone would drift from the headline by halalas.
+    const many = Array.from({ length: 12 }, (_, i) => ({ account: "insight_fee_revenue", debit: 0, credit: 0.333 + i * 0.001, currency: "BHD", created_at: `2026-${String(i + 1).padStart(2, "0")}-01T00:00:00Z` }));
+    const x = buildRevenueReport({ ledger: [...ledger, ...many], transactions, rates });
+    const csv = revenueCsvRows(x);
+    const rowsOnly = csv.filter((r) => r.month !== "TOTAL");
+    const cents = (k: string) => Math.round(rowsOnly.reduce((s, r) => s + Number(r[k] || 0), 0) * 100);
+    expect(cents("insight_fee_revenue_sar_equivalent")).toBe(Math.round(x.sar.feeRevenue * 100));
+    expect(cents("funded_volume_sar_equivalent")).toBe(Math.round(x.sar.fundedVolume * 100));
+    expect(cents("provider_fx_spread_sar_equivalent")).toBe(Math.round(x.sar.providerFxSpread * 100));
+    const total = csv.at(-1)!;
+    expect(total).toMatchObject({ month: "TOTAL", insight_fee_revenue_sar_equivalent: x.sar.feeRevenue, funded_volume_sar_equivalent: x.sar.fundedVolume });
+    // Per currency too: the monthly SAR amounts add up to that currency's SAR conversion.
+    for (const c of x.byCurrency) {
+      const sum = Math.round(x.monthly.filter((m) => m.currency === c.currency).reduce((s, m) => s + (m.sar?.feeRevenue ?? 0), 0) * 100);
+      expect(sum).toBe(Math.round(c.feeRevenue * c.sarRate! * 100));
+    }
   });
 
   it("keeps the staff guard on every report and drops the old FX 'marginRevenue'", () => {
