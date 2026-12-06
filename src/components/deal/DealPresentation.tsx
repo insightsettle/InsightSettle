@@ -5,9 +5,13 @@ import { Card, CardContent } from "@/components/ui/card";
 export const DEMO_CUSTODY_EN = "Escrow demo. The payment provider is simulated and no real money moves. At launch, funds will be held by a licensed payment provider; Insight runs the deal rules and keeps the record.";
 export const DEMO_CUSTODY_AR = "نسخة تجريبية لخدمة الضمان: مزوّد الدفع محاكى ولا تُحوَّل أي أموال حقيقية. عند الإطلاق تُحفظ الأموال لدى مزوّد دفع مرخّص، وتدير إنسايت قواعد الصفقة وتحفظ سجلها.";
 
-export function CustodyNote({ className = "" }: { className?: string }) {
+export const TEST_CARD_CUSTODY_EN = "Escrow demo. This deal was paid with a test card through the payment provider's test mode, so no real money moved. At launch, funds will be held by a licensed payment provider; Insight runs the deal rules and keeps the record.";
+export const TEST_CARD_CUSTODY_AR = "نسخة تجريبية لخدمة الضمان: دُفعت هذه الصفقة ببطاقة اختبار عبر وضع الاختبار لدى مزوّد الدفع، فلم تُحوَّل أي أموال حقيقية. عند الإطلاق تُحفظ الأموال لدى مزوّد دفع مرخّص، وتدير إنسايت قواعد الصفقة وتحفظ سجلها.";
+
+/** `testCard`: the deal was funded by a verified test-mode card payment, so the note must not say "simulated". */
+export function CustodyNote({ className = "", testCard = false }: { className?: string; testCard?: boolean }) {
   const { text } = useLocale();
-  return <p data-no-localize className={`flex items-start gap-2 text-xs leading-6 text-muted-foreground ${className}`}><ShieldCheck className="mt-1 size-4 shrink-0 text-primary" /><span>{text(DEMO_CUSTODY_EN, DEMO_CUSTODY_AR)}</span></p>;
+  return <p data-no-localize className={`flex items-start gap-2 text-xs leading-6 text-muted-foreground ${className}`}><ShieldCheck className="mt-1 size-4 shrink-0 text-primary" /><span>{testCard ? text(TEST_CARD_CUSTODY_EN, TEST_CARD_CUSTODY_AR) : text(DEMO_CUSTODY_EN, DEMO_CUSTODY_AR)}</span></p>;
 }
 
 export function FormStepper({ current }: { current: number }) {

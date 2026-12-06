@@ -10,7 +10,7 @@ const NOW = Date.now();
 const iso = (msFromNow: number) => new Date(NOW + msFromNow).toISOString();
 const MIN = 60_000;
 
-function setup(quoteExpiresAt: string) {
+function setup(quoteExpiresAt: string, existing: { id: string; status: string; fx_quote_id: string } | null = null) {
   const calls = { confirmed: [] as string[][], simulated: [] as string[][], inserted: [] as any[], claimed: 0 };
   const deal = { id: 'deal', ref: 'DL-1', buyer_id: 'buyer', seller_id: 'seller', funding_mode: 'upfront', status: 'pending_funding', frozen: false, payment_deadline_at: null, deal_type: 'goods', terms_version: 1 };
   const quote = { id: 'quote', deal_id: 'deal', expires_at: quoteExpiresAt, used_at: null, total: 2060, fee: 60, target_currency: 'SAR', breakdown: { terms_version: 1, method: 'credit_card' } };
@@ -25,7 +25,7 @@ function setup(quoteExpiresAt: string) {
         if (table === 'deal_transactions') {
           if (ops.includes('insert')) { calls.inserted.push(payload); return { data: { id: 'tx-1' }, error: null }; }
           if (ops.includes('head')) return { count: 0, data: null, error: null };
-          return { data: null, error: null };
+          return { data: existing, error: null };
         }
         return { data: null, error: null };
       };
@@ -77,6 +77,17 @@ describe('quote validity time for a verified provider payment', () => {
 });
 
 describe('paid at the provider before the quote expired, applied after', () => {
+  it('funds the deal and confirms it as a test-mode card payment, not through the simulation', async () => {
+    const { fund, calls } = setup(iso(-1 * MIN)); // the quote expired a minute ago
+    const r = await fund({ providerVerified: true, paymentCreatedAt: iso(-5 * MIN) }); // paid five minutes ago
+    expect(r).toMatchObject({ ok: true, status: 'succeeded', transactionId: 'tx-1' });
+    expect(r.message).not.toMatch(/simulated/i);
+    expect(calls.claimed).toBe(1);
+    expect(calls.confirmed).toEqual([['tx-1']]);
+    expect(calls.simulated).toEqual([]);
+    expect(calls.inserted[0]).toMatchObject({ provider: 'manual', amount: 2060, fee: 60, currency: 'SAR', fx_quote_id: 'quote' });
+    expect(String(calls.inserted[0].note)).not.toMatch(/simulated|moyasar/i);
+  });
   it('is refused when the provider payment was created after the quote expired (held for review upstream)', async () => {
     const { fund, calls } = setup(iso(-5 * MIN));
     const r = await fund({ providerVerified: true, paymentCreatedAt: iso(-1 * MIN) });
@@ -96,5 +107,21 @@ describe('paid at the provider before the quote expired, applied after', () => {
     expect(r).toMatchObject({ ok: true, status: 'succeeded' });
     expect(r.message).toContain('simulated');
     expect(live.calls.simulated).toEqual([['tx-1']]); expect(live.calls.confirmed).toEqual([]);
+  });
+});
+
+describe('a verified payment whose earlier apply stopped after the funding row was created', () => {
+  it('confirms that processing funding row (same quote) instead of leaving it to the simulation sweep', async () => {
+    const { fund, calls } = setup(iso(5 * MIN), { id: 'tx-0', status: 'processing', fx_quote_id: 'quote' });
+    expect(await fund({ providerVerified: true, paymentCreatedAt: iso(-1 * MIN) })).toMatchObject({ ok: true, status: 'succeeded', transactionId: 'tx-0' });
+    expect(calls.confirmed).toEqual([['tx-0']]); expect(calls.inserted).toEqual([]); expect(calls.claimed).toBe(0);
+  });
+  it('never confirms a row for another quote, nor anything for an unverified call', async () => {
+    const other = setup(iso(5 * MIN), { id: 'tx-0', status: 'processing', fx_quote_id: 'other-quote' });
+    expect(await other.fund({ providerVerified: true })).toMatchObject({ ok: true, status: 'processing', transactionId: 'tx-0' });
+    expect(other.calls.confirmed).toEqual([]);
+    const plain = setup(iso(5 * MIN), { id: 'tx-0', status: 'processing', fx_quote_id: 'quote' });
+    expect(await plain.fund()).toMatchObject({ ok: true, status: 'processing' });
+    expect(plain.calls.confirmed).toEqual([]);
   });
 });

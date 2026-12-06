@@ -19,6 +19,7 @@ import { CustodyNote } from "@/components/deal/DealPresentation";
 import { NextStepCard } from "@/components/deal/NextStep";
 import { ACCEPT_LABEL, DELIVER_LABEL, RELEASE_LABEL, nextStepFor, type NextStepAction } from "@/lib/next-step";
 import { paymentEventNote, quoteAmountLine } from "@/lib/deal-display";
+import { isTestCardRef } from "@/lib/test-card";
 import { useLocale } from "@/lib/locale";
 import { formatMoney } from "@/lib/money";
 import {
@@ -421,7 +422,7 @@ function OrdinaryDealPage() {
                   </p>
                 )}
                 {transactions.data?.filter((t) => t.kind === "funding" && t.status === "succeeded").map((t) => <p key={t.id} className="mt-3 text-xs text-muted-foreground">{text("Payment confirmation", "تأكيد الدفع")}: <bdi>{insightRef(t.id)}</bdi> · {formatDate(t.created_at)}</p>)}
-                <CustodyNote className="mt-4 border-t border-border pt-4" />
+                <CustodyNote className="mt-4 border-t border-border pt-4" testCard={!!transactions.data?.some((t) => t.kind === "funding" && t.status === "succeeded" && isTestCardRef(t.provider_ref))} />
               </CardContent>
             </Card>
 

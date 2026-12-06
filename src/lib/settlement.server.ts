@@ -1,5 +1,6 @@
 import { disputeSplit, fundingLedger, releaseLedger, type FeeBreakdown, type PayInQuote } from "@/lib/fees";
 import { roundMoney } from "@/lib/money";
+import { TEST_CARD_REF_PREFIX } from "@/lib/test-card";
 
 async function lockedPricing(admin: any, dealId: string): Promise<{ breakdown: FeeBreakdown; payIn: PayInQuote } | null> {
   const { data: fund } = await admin
@@ -82,6 +83,7 @@ async function writeLedgerAndInvoice(admin: any, tx: any, ref: string) {
 }
 
 export const SIMULATED_CONFIRMATION = "Confirmed by the payment provider (simulated)";
+export const TEST_CARD_CONFIRMATION = "Card payment confirmed by the payment provider (test mode). No real money moves.";
 
 type SettleInput = {
   transactionId: string;
@@ -89,6 +91,8 @@ type SettleInput = {
   providerRef?: string | null | undefined;
   reason?: string | null | undefined;
   actorId: string | null;
+  /** Set only for a sandbox card payment that the server verified at the provider: labelled "test mode", not "simulated". */
+  testCard?: boolean | undefined;
 };
 
 /** The one settlement path: used by staff (connected provider) and by the simulated provider. */
@@ -182,7 +186,7 @@ export async function settleTransactionCore(admin: any, notify: any, data: Settl
       : tx.kind === "funding" ? "Funding" : tx.kind === "release" ? "Payout" : "Refund";
   const simulated = data.actorId === null && data.outcome === "succeeded";
   const label = simulated
-    ? SIMULATED_CONFIRMATION
+    ? (data.testCard ? `${tx.kind === "funding" ? (tx.milestone_id ? "Milestone funding" : "Funding") : kindLabel} confirmed by the payment provider (test mode)` : SIMULATED_CONFIRMATION)
     : data.outcome === "succeeded"
       ? `${kindLabel} confirmed by the payment provider`
       : `${kindLabel} failed`;
@@ -223,6 +227,26 @@ export async function simulateProviderConfirm(admin: any, notify: any, transacti
       providerRef: `SIM-${String(t.id).replace(/-/g, "").slice(0, 8).toUpperCase()}`,
       reason: SIMULATED_CONFIRMATION,
       actorId: null,
+    });
+    n += 1;
+  }
+  return n;
+}
+
+/**
+ * A sandbox card payment verified server-side at the provider confirms its funding here (not through the simulation),
+ * with a neutral reference and a "test mode" label. Same settlement path, ledger and invoice as every other funding.
+ */
+export async function confirmVerifiedTestPayment(admin: any, notify: any, transactionIds: string[]) {
+  let n = 0;
+  for (const id of transactionIds) {
+    await settleTransactionCore(admin, notify, {
+      transactionId: id,
+      outcome: "succeeded",
+      providerRef: `${TEST_CARD_REF_PREFIX}${String(id).replace(/-/g, "").slice(0, 8).toUpperCase()}`,
+      reason: TEST_CARD_CONFIRMATION,
+      actorId: null,
+      testCard: true,
     });
     n += 1;
   }
