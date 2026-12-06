@@ -164,6 +164,21 @@ export type PayInQuote = {
 };
 
 /**
+ * Pay-in fee limit for a fee that was LOCKED at first funding: only when that locked fee was actually capped and the
+ * payment converts currencies. The limit is the locked fee itself (already within the cap, in the deal currency)
+ * converted at today's exact rate and rounded down, times the payer's share. A same-currency payment converts at
+ * exactly 1, so it is never clamped: no fee can move into provider_fx_spread on a same-currency payment.
+ * dealPerPayUnit = value of 1 pay-in unit in the deal currency (unrounded).
+ */
+export function lockedFeePayLimit(input: {
+  lockedFee: number; buyerShare: number; feeCapped: boolean | null | undefined;
+  dealCurrency: string; payCurrency: string; dealPerPayUnit: number;
+}) {
+  if (!input.feeCapped || input.payCurrency === input.dealCurrency || !(input.lockedFee > 0) || !(input.dealPerPayUnit > 0)) return undefined;
+  return payInFeeLimit(input.buyerShare, input.lockedFee, capInCurrency(input.lockedFee, input.dealPerPayUnit, input.payCurrency), input.payCurrency);
+}
+
+/**
  * Converts the buyer's side into the pay-in currency (FX-B: the provider executes and keeps the spread).
  * `maxInsightFee` (payInFeeLimit): when a fee cap applies, the converted fee is clamped to the cap in the pay-in
  * currency, so a 6-decimal cross rate can never lift it above the cap; any rounding remainder stays in the provider's

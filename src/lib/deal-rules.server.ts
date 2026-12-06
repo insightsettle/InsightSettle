@@ -59,6 +59,17 @@ export async function milestoneFundingGuard(admin: any, deal: any) {
 }
 
 /** Fee breakdown locked by the buyer's funding quote (falls back to a live price). */
+/** The breakdown locked at first funding and whether that fee hit its cap (false for quotes stored before the flag). */
+export async function getLockedFeeInfo(admin: any, deal: any): Promise<{ breakdown: FeeBreakdown; feeCapped: boolean }> {
+  const { data: fund } = await admin.from("deal_transactions").select("fx_quote_id").eq("deal_id", deal.id).eq("kind", "funding").eq("status", "succeeded")
+    .order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (fund?.fx_quote_id) {
+    const { data: q } = await admin.from("fx_quotes").select("breakdown").eq("id", fund.fx_quote_id).maybeSingle();
+    if (q?.breakdown?.breakdown) return { breakdown: q.breakdown.breakdown, feeCapped: q.breakdown.feeCapped === true };
+  }
+  return { breakdown: await getDealPricingLocked(admin, deal), feeCapped: false };
+}
+
 export async function getDealPricingLocked(admin: any, deal: any): Promise<FeeBreakdown> {
   const { data: fund } = await admin
     .from("deal_transactions")

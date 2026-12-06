@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { capInCurrency, crossRate, dealFee, payInFeeLimit, payInQuote, PROVISIONAL_SCHEDULE, splitFee } from "@/lib/fees";
+import { capInCurrency, crossRate, dealFee, lockedFeePayLimit, payInFeeLimit, payInQuote, PROVISIONAL_SCHEDULE, splitFee } from "@/lib/fees";
 import { auctionFee } from "@/lib/auction-fees";
-import { feeCapInPayCurrency } from "@/lib/pricing.server";
+import { milestoneFundingBreakdown } from "@/lib/milestones";
 import { minorUnitsFor } from "@/lib/money";
 
 /** SAR per 1 unit (fx_rates.provider_rate as seeded); spreads as in fx_rates. */
@@ -17,11 +17,10 @@ function price(dealCcy: string, payCcy: string, amount: number, feePayer: "buyer
   const fee = dealFee(amount, dealCcy, basePerUnit, PROVISIONAL_SCHEDULE);
   const b = splitFee({ amount, currency: dealCcy, fee, feePayer, buyerCountry: "SA", supplierCountry: "SA" });
   const { providerRate, customerRate } = crossRate({ code: dealCcy, rate: RATE[dealCcy]!, spread: SPREAD[dealCcy]! }, { code: payCcy, rate: RATE[payCcy]!, spread: SPREAD[payCcy]! });
-  const capPay = feeCapInPayCurrency(
-    { basePerPayUnit: RATE[payCcy]! / RATE[CAP_CCY]!, usdPerPayUnit: RATE[payCcy]! / RATE["USD"]!, payCurrency: payCcy },
-    PROVISIONAL_SCHEDULE, null, { percent: null, flat: null }, "bank_transfer",
-  );
-  const payIn = payInQuote(b, payCcy, providerRate, customerRate, payInFeeLimit(b.buyerShare, b.fee, capPay, payCcy));
+  const feeCapped = fee < dealFee(amount, dealCcy, basePerUnit, { ...PROVISIONAL_SCHEDULE, maxFee: null });
+  const dealPerPayUnit = RATE[payCcy]! / RATE[dealCcy]!;
+  const payIn = payInQuote(b, payCcy, providerRate, customerRate, lockedFeePayLimit({ lockedFee: b.fee, buyerShare: b.buyerShare, feeCapped, dealCurrency: dealCcy, payCurrency: payCcy, dealPerPayUnit }));
+  const capPay = capInCurrency(CAP, RATE[payCcy]! / RATE[CAP_CCY]!, payCcy);
   return { basePerUnit, fee, b, payIn, capPay: capPay! };
 }
 
@@ -78,13 +77,15 @@ describe("fee cap never exceeded after rounding (BHD 1,500, D-71)", () => {
     expect(dealFee(10_000, "BHD", 1, PROVISIONAL_SCHEDULE)).toBe(300);
     expect(dealFee(100, "BHD", 1, PROVISIONAL_SCHEDULE)).toBe(15);
     const b = splitFee({ amount: 10_000, currency: "BHD", fee: 300, feePayer: "buyer", buyerCountry: "BH", supplierCountry: "BH" });
-    expect(payInQuote(b, "SAR", 9.9734, 9.9734 * 1.0105, payInFeeLimit(300, 300, capInCurrency(1500, 1 / 9.9734, "SAR"), "SAR")).insightFee).toBe(2992.02);
+    expect(payInQuote(b, "SAR", 9.9734, 9.9734 * 1.0105, lockedFeePayLimit({ lockedFee: 300, buyerShare: 300, feeCapped: false, dealCurrency: "BHD", payCurrency: "SAR", dealPerPayUnit: 1 / 9.9734 })).insightFee).toBe(2992.02);
+    expect(payInFeeLimit(300, 300, 2992.02, "SAR")).toBe(2992.02);
   });
 
-  it("no cap for card methods or special offers", () => {
-    const inputs = { basePerPayUnit: 1, usdPerPayUnit: 2.659, payCurrency: "BHD" };
-    expect(feeCapInPayCurrency(inputs, { ...PROVISIONAL_SCHEDULE, maxFee: null }, null, { percent: null, flat: null }, "mada")).toBeNull();
-    expect(feeCapInPayCurrency(inputs, PROVISIONAL_SCHEDULE, null, { percent: 1, flat: null }, "bank_transfer")).toBeNull();
+  it("no clamp when the locked fee was not capped, or when the payment does not convert currencies", () => {
+    const base = { lockedFee: 1_500, buyerShare: 1_500, dealCurrency: "BHD", payCurrency: "SAR", dealPerPayUnit: 1 / 9.9734 };
+    expect(lockedFeePayLimit({ ...base, feeCapped: false })).toBeUndefined();
+    expect(lockedFeePayLimit({ ...base, feeCapped: true, payCurrency: "BHD", dealPerPayUnit: 1 })).toBeUndefined();
+    expect(lockedFeePayLimit({ ...base, feeCapped: true })).toBe(14_960.1);
   });
 
   it("auction percentage fee is clamped to max_usd in USD after rounding", () => {
@@ -94,5 +95,41 @@ describe("fee cap never exceeded after rounding (BHD 1,500, D-71)", () => {
       const fee = auctionFee(Math.round(10_000_000 / RATE[c]!), c, usdPerUnit, PROVISIONAL_SCHEDULE, settings);
       expect(fee * usdPerUnit).toBeLessThanOrEqual(settings.max_usd + 1e-9);
     }
+  });
+
+  describe("per-milestone funding: clamp only against the fee locked at first funding (QA #2)", () => {
+    const amounts = [360_000, 480_000, 360_000];
+    it("mixed methods: milestone 1 by mada locks the uncapped 3% fee; milestone 2 by bank transfer books its full share", () => {
+      // Locked at milestone 1 (mada, no cap): 3% of SAR 1.2M = 36,000.
+      const locked = splitFee({ amount: 1_200_000, currency: "SAR", fee: dealFee(1_200_000, "SAR", 1 / RATE.BHD!, { ...PROVISIONAL_SCHEDULE, maxFee: null }), feePayer: "buyer", buyerCountry: "SA", supplierCountry: "SA" });
+      expect(locked.fee).toBe(36_000);
+      const m2 = milestoneFundingBreakdown(locked, amounts, 1);
+      const payIn = payInQuote(m2, "SAR", 1, 1, lockedFeePayLimit({ lockedFee: locked.fee, buyerShare: m2.buyerShare, feeCapped: false, dealCurrency: "SAR", payCurrency: "SAR", dealPerPayUnit: 1 }));
+      expect(payIn.insightFee).toBe(14_400); // was 5,984.04 with the bank-transfer cap of today's method
+      expect(payIn.fxSpread).toBe(0); // nothing moves into provider_fx_spread on a SAR→SAR payment
+      // Even a capped locked fee is never clamped on a same-currency payment.
+      expect(lockedFeePayLimit({ lockedFee: 14_960.1, buyerShare: 5_984.04, feeCapped: true, dealCurrency: "SAR", payCurrency: "SAR", dealPerPayUnit: 1 })).toBeUndefined();
+    });
+
+    it("rate drift: a capped KWD fee converted at a later rate is not cut (no ~KWD 1.2 drop), and stays within the locked fee", () => {
+      const kwdAmount = 600_000;
+      const basePerUnit = RATE.KWD! / RATE.BHD!;
+      const lockedFee = dealFee(kwdAmount, "KWD", basePerUnit, PROVISIONAL_SCHEDULE); // capped: KWD 1,237.010
+      expect(lockedFee).toBe(1_237.01);
+      const locked = splitFee({ amount: kwdAmount, currency: "KWD", fee: lockedFee, feePayer: "buyer", buyerCountry: "AE", supplierCountry: "KW" });
+      for (const drift of [1, 0.97, 1.03]) { // the KWD rate moves between milestones
+        const kwdRate = RATE.KWD! * drift;
+        const { providerRate, customerRate } = crossRate({ code: "KWD", rate: kwdRate, spread: SPREAD.KWD! }, { code: "AED", rate: RATE.AED!, spread: SPREAD.AED! });
+        for (let i = 0; i < amounts.length; i++) {
+          const mb = milestoneFundingBreakdown(locked, amounts.map((a) => a / 2), i);
+          const limit = lockedFeePayLimit({ lockedFee: locked.fee, buyerShare: mb.buyerShare, feeCapped: true, dealCurrency: "KWD", payCurrency: "AED", dealPerPayUnit: RATE.AED! / kwdRate });
+          const payIn = payInQuote(mb, "AED", providerRate, customerRate, limit);
+          const exact = (mb.buyerShare * kwdRate) / RATE.AED!;
+          // Converted at today's rate: never above the locked fee's share; at most two AED minor units below it (rate rounding).
+          expect(payIn.insightFee).toBeLessThanOrEqual(exact + 1e-9);
+          expect(exact - payIn.insightFee).toBeLessThanOrEqual(0.02 + 1e-9);
+        }
+      }
+    });
   });
 });

@@ -49,7 +49,7 @@ function customerMethods(methods: any[] | undefined) {
   return (methods ?? []).map(({ margin: _m, ...m }: any) => m);
 }
 function customerPricing<T extends Record<string, any>>(p: T) {
-  const { routes: _r, routingMode: _rm, feeCapPay: _fc, ...rest } = p as any;
+  const { routes: _r, routingMode: _rm, dealPerPayUnit: _dp, ...rest } = p as any;
   return { ...rest, methods: customerMethods(rest.methods) } as T;
 }
 
@@ -73,18 +73,25 @@ export const requestFxQuote = createServerFn({ method: "POST" })
     if (perMilestone) {
       // The next milestone is charged its pro-rata share of the whole-deal fee, locked by the first funding,
       // converted at today's rate (D-43, C07 rule 8).
-      const { milestoneFundingGuard, getDealPricingLocked } = await import("@/lib/deal-rules.server");
+      const { milestoneFundingGuard } = await import("@/lib/deal-rules.server");
       const blocked = await milestoneFundingGuard(admin, deal);
       if (blocked) throw new Error(blocked);
       const { nextUnfundedMilestone } = await import("@/lib/milestones.server");
       const next = await nextUnfundedMilestone(admin, deal.id);
       if (!next) throw new Error("Every milestone is already funded.");
       const { milestoneFundingBreakdown } = await import("@/lib/milestones");
-      const { payInQuote, payInFeeLimit } = await import("@/lib/fees");
-      const dealBreakdown = deal.status === "pending_funding" ? p.breakdown : await getDealPricingLocked(admin, deal);
+      const { payInQuote, lockedFeePayLimit } = await import("@/lib/fees");
+      const { getLockedFeeInfo } = await import("@/lib/deal-rules.server");
+      // The whole-deal fee is locked by the first funding; later milestones are clamped only against THAT fee, and only
+      // if it was capped (never against today's method or cap), and never on a same-currency payment.
+      const locked = deal.status === "pending_funding" ? { breakdown: p.breakdown, feeCapped: !!p.feeCapped } : await getLockedFeeInfo(admin, deal);
+      const dealBreakdown = locked.breakdown;
       const mb = milestoneFundingBreakdown(dealBreakdown, next.amounts, next.index);
-      // Each milestone's pay-in fee stays within its share of the cap (in the pay-in currency), so their sum cannot exceed it.
-      const payIn = payInQuote(mb, p.payIn.payCurrency, p.payIn.providerRate, p.payIn.customerRate, payInFeeLimit(mb.buyerShare, dealBreakdown.fee, p.feeCapPay, p.payIn.payCurrency));
+      const payIn = payInQuote(mb, p.payIn.payCurrency, p.payIn.providerRate, p.payIn.customerRate, lockedFeePayLimit({
+        lockedFee: dealBreakdown.fee, buyerShare: mb.buyerShare, feeCapped: locked.feeCapped, dealCurrency: dealBreakdown.currency,
+        payCurrency: p.payIn.payCurrency, dealPerPayUnit: p.dealPerPayUnit ?? 0,
+      }));
+      p.feeCapped = locked.feeCapped; // the stored quote carries the locked fee's flag forward
       milestone = { id: next.milestone.id, seq: next.milestone.seq, title: next.milestone.title, amount: mb.amount, breakdown: mb };
       p.breakdown = dealBreakdown;
       p.payIn = payIn;
