@@ -22,14 +22,15 @@ export const Route = createFileRoute("/api/public/finance-webhook/$provider/$env
         let body: any;
         try { body = JSON.parse(raw); } catch { return json({ accepted: false, reason: "malformed_event" }, 400); }
 
-        const [{ checkWebhook, webhookReply }, { readMoyasarKeys, handleMoyasarPayment }] = await Promise.all([import("@/lib/finance/moyasar"), import("@/lib/finance/moyasar.server")]);
+        const [{ checkWebhook, sanitizePayment, webhookReply }, { readMoyasarKeys, handleMoyasarPayment }] = await Promise.all([import("@/lib/finance/moyasar"), import("@/lib/finance/moyasar.server")]);
         const decision = await checkWebhook(body, readMoyasarKeys().webhookSecret);
         if (!decision.ok) return json({ accepted: false, reason: decision.reason }, decision.status);
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const admin = supabaseAdmin as any;
-        // The secret token is never stored.
-        const { secret_token: _token, ...payload } = body;
+        // The secret token is never stored, nor the card token, transaction URL or issuer details of the payment.
+        const { secret_token: _token, ...rest } = body;
+        const payload = decision.kind === "payment" ? { ...rest, data: sanitizePayment(rest.data) } : rest;
         const event = {
           provider: "moyasar", environment: "sandbox", event_id: decision.eventId,
           event_type: decision.kind === "verification" ? "webhook_verification" : decision.type,

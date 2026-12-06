@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { APPLYING_TAKEOVER_MS, assertTestKeys, checkPayment, checkWebhook, isTestPublishable, isTestSecret, keyState, paymentCreatedAt, processPayment, safeEqual, sweepUnappliedPayments, toHalalas, webhookReply, type MoyasarPayment, type PaymentDeps, type PaymentFields, type PaymentOutcome, type QuoteInfo } from './finance/moyasar';
+import { APPLYING_TAKEOVER_MS, assertTestKeys, checkPayment, checkWebhook, isTestPublishable, isTestSecret, keyState, paymentCreatedAt, processPayment, safeEqual, sanitizePayment, sweepUnappliedPayments, toHalalas, webhookReply, type MoyasarPayment, type PaymentDeps, type PaymentFields, type PaymentOutcome, type QuoteInfo } from './finance/moyasar';
 import { moyasarAdapter } from './finance/adapters/moyasar';
 import { liveFlags } from './finance/providers';
 import { SEED_PROVIDERS } from './finance/provider-config';
@@ -304,3 +304,25 @@ describe('paid at the provider before the quote expired', () => {
   });
 });
 
+describe('stored provider response is minimised', () => {
+  const full = paid({
+    created_at: '2026-12-05T23:30:00.000Z', description: 'INSIGHT deal DL-1', fee: 1234, refunded: 0, ip: '203.0.113.7', callback_url: 'https://example.test/cb', live: false,
+    metadata: { deal_id: DEAL, quote_id: QUOTE, extra: 'x'.repeat(500) },
+    source: { type: 'creditcard', company: 'visa', name: 'Test Buyer', number: '4111-11XX-XXXX-1111', token: 'token_fictional_123', transaction_url: 'https://example.test/3ds', gateway_id: 'gw_1', reference_number: 'ref_1', issuer_name: 'Fictional Bank', issuer_country: 'SA', issuer_card_type: 'credit', issuer_card_category: 'classic', message: 'APPROVED' },
+  });
+  it('keeps only id, status, amount, currency, metadata, created_at and a masked last 4', () => {
+    expect(sanitizePayment(full)).toEqual({ id: PAY, status: 'paid', amount: 206000, currency: 'SAR', metadata: { deal_id: DEAL, quote_id: QUOTE }, created_at: '2026-12-05T23:30:00.000Z', card_last4: '•••• 1111' });
+    const text = JSON.stringify(sanitizePayment(full));
+    for (const secret of ['token_fictional_123', 'example.test', 'Fictional Bank', 'issuer', 'Test Buyer', '203.0.113.7']) expect(text).not.toContain(secret);
+  });
+  it('what processPayment stores is the minimised object', async () => {
+    const h = timedHarness(full);
+    await processPayment(h.deps, PAY, 'callback');
+    expect(h.rows.get(PAY)?.response).toEqual(sanitizePayment(full));
+    expect(JSON.stringify(h.rows.get(PAY))).not.toContain('token_fictional_123');
+  });
+  it('handles a missing or odd source', () => {
+    expect(sanitizePayment(paid())).toEqual({ id: PAY, status: 'paid', amount: 206000, currency: 'SAR', metadata: { deal_id: DEAL, quote_id: QUOTE } });
+    expect(sanitizePayment(null)).toEqual({ metadata: {} });
+  });
+});

@@ -104,6 +104,28 @@ export type StoredPayment = { status: string; deal_id: string | null; transactio
 /** A claim in `applying` older than this is treated as abandoned and may be taken over by the next callback or webhook. */
 export const APPLYING_TAKEOVER_MS = 120_000;
 
+/**
+ * What is kept of a provider payment object (D-68, data minimisation): no card token, transaction URL or issuer
+ * details. Only id, status, amount, currency, our own metadata keys, created_at and a masked last 4 digits.
+ */
+export function sanitizePayment(p: unknown): Record<string, unknown> {
+  const o = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>;
+  const md = (o['metadata'] && typeof o['metadata'] === 'object' ? o['metadata'] : {}) as Record<string, unknown>;
+  const metadata: Record<string, string> = {};
+  for (const k of ['deal_id', 'quote_id', 'milestone_id']) if (typeof md[k] === 'string') metadata[k] = String(md[k]).slice(0, 64);
+  const src = (o['source'] && typeof o['source'] === 'object' ? o['source'] : {}) as Record<string, unknown>;
+  const digits = typeof src['number'] === 'string' ? /(\d{4})\s*$/.exec(src['number'])?.[1] : typeof src['last4'] === 'string' ? /^(\d{4})$/.exec(src['last4'])?.[1] : undefined;
+  const out: Record<string, unknown> = {};
+  if (typeof o['id'] === 'string') out['id'] = o['id'].slice(0, 64);
+  if (typeof o['status'] === 'string') out['status'] = o['status'].slice(0, 30);
+  if (typeof o['amount'] === 'number') out['amount'] = o['amount'];
+  if (typeof o['currency'] === 'string') out['currency'] = o['currency'].slice(0, 3);
+  out['metadata'] = metadata;
+  if (typeof o['created_at'] === 'string') out['created_at'] = o['created_at'].slice(0, 40);
+  if (digits) out['card_last4'] = `•••• ${digits}`;
+  return out;
+}
+
 /** The provider's own creation time of a payment, when it is a readable time not in the future (small clock skew allowed). */
 export function paymentCreatedAt(p: MoyasarPayment, now = Date.now()): string | undefined {
   const raw = p['created_at'];
@@ -153,7 +175,7 @@ export async function processPayment(deps: PaymentDeps, paymentId: string, sourc
   const quote = isUuid(md['quote_id']) ? await deps.loadQuote(md['quote_id']) : null;
   const base: PaymentFields = {
     status: 'rejected', provider_status: String(p.status).slice(0, 30), deal_id: quote?.dealId ?? null, fx_quote_id: quote?.id ?? null, milestone_id: quote?.milestoneId ?? null,
-    amount_minor: Number.isInteger(p.amount) ? p.amount : null, currency: typeof p.currency === 'string' ? p.currency.slice(0, 3).toUpperCase() : null, reason: null, response: p, source,
+    amount_minor: Number.isInteger(p.amount) ? p.amount : null, currency: typeof p.currency === 'string' ? p.currency.slice(0, 3).toUpperCase() : null, reason: null, response: sanitizePayment(p), source,
   };
   const dealId = quote?.dealId ?? existing?.deal_id ?? null;
   if (!quote || quote.routeProvider !== MOYASAR_CODE || quote.currency !== 'SAR') {
