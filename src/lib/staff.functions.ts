@@ -55,7 +55,7 @@ export const getStaffOverview = createServerFn({ method: "GET" })
       read("disputes", "*"), read("profiles", "id,full_name,verification_status"),
       read("business_profiles", "user_id,verification_status"), read("deal_milestones", "*"),
       read("ledger_entries", "id,deal_id,transaction_id,currency,account,debit,credit"),
-      read("deal_transactions", "id,deal_id,kind,status,provider_ref,currency,amount"),
+      read("deal_transactions", "id,deal_id,kind,status,provider_ref,currency,amount,created_at"),
       read("tax_invoices", "id,deal_id,currency,fee,vat,lines"),
       read("fx_rates", "code,provider_rate,active"),
       read("dispute_evidence", "id,dispute_id,uploaded_by,file_name,note,created_at"),
@@ -94,7 +94,12 @@ export const getStaffOverview = createServerFn({ method: "GET" })
         return roundMoney(billed - collected, String(currency)) !== 0;
       });
     }).length + new Set(ledger.filter(l => closed.has(l.deal_id) && ["insight_fee_revenue", "vat_payable"].includes(l.account) && !invoices.some(i => i.deal_id === l.deal_id)).map(l => l.deal_id)).size;
-    return { deals, disputes, profiles, businesses, milestones, evidence, balances,
+    // Insight fee revenue ex-VAT from the ledger, per currency, with a labelled SAR conversion; VAT and the provider's
+    // FX spread are shown separately and are not revenue (FX-B).
+    const { buildRevenueReport } = await import("@/lib/revenue-report");
+    const report = buildRevenueReport({ ledger, transactions, rates });
+    const revenue = { byCurrency: report.byCurrency, sar: report.sar };
+    return { deals, disputes, profiles, businesses, milestones, evidence, balances, revenue,
       heldUsd: missingRates ? null : roundMoney(heldUsd, "USD"),
       fundedCount: new Set(transactions.filter(t => t.kind === "funding" && t.status === "succeeded").map(t => t.deal_id)).size,
       reconciliation: { r1: balances.filter(b => b.ledger !== 0).length, r2: null,
