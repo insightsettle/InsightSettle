@@ -224,3 +224,14 @@ Code only; no migration, nothing applied to the hosted database, nothing publish
 | Failed-payment message English on the Arabic pay page | Arabic added. |
 
 Tests: `approver-independence.test.ts`, `deal-funding-verified.test.ts`, `test-card.test.ts`, `payment-copy.test.ts`, more cases in `moyasar.test.ts`.
+
+### QA follow-up on the same branch (6 Dec 2026)
+| Finding | Fix |
+|---|---|
+| Admins could INSERT/DELETE `user_roles` from the browser (policies `user_roles_insert_staff` / `user_roles_delete_staff` + table grants), skipping the STAFF_LEVEL row | Migration `0042_user_roles_server_only.sql` drops both policies, revokes all writes from PUBLIC/anon/authenticated (SELECT kept for authenticated). The independence check also counts `audit_roles` trigger rows (actor = `auth.uid()`) as grants. |
+| Only direct grants were checked; 200-row window | The approver's access must be ≥ 24 h older than the proposal; the grant chain is walked up to 10 levels; any grant by the proposer refuses; missing/truncated (> 5,000 rows, read page by page) or deeper history fails closed. |
+| `setStaffRole` wrote roles before its audit row | Service-only `staff_set_level` (in 0042) writes both in one transaction. Until 0042 is applied, the server writes the audit row first and restores the old roles if the role write fails. |
+| Unprocessed webhook event types stored raw | Every stored event is minimised. Migration `0043_strip_card_details_from_provider_payloads.sql` strips token, transaction_url and issuer fields from existing rows (jsonb, idempotent). |
+| Simulation sweep could label an interrupted card payment `SIM-` | Funding rows with a provider payment for their quote or id are skipped by the sweep. |
+
+**Migrations 0042 and 0043 are NOT applied.** Journal entries idx 30/31 and snapshots were added like 0041 (`drizzle-kit check` passes). The hosted database records drizzle migrations in `drizzle.__drizzle_migrations` (latest: 0041). Migrations 0031–0040 have no journal entry or record there, so they were applied by Lovable's agent outside the drizzle journal; no workflow in this repo applies migrations. Nothing shows that a GitHub sync applies them automatically. After merging, apply 0042 then 0043 deliberately (ask Lovable to apply the pending drizzle migrations, or run `drizzle-kit migrate` with `LOVABLE_DB_MIGRATION_URL`), then check: no INSERT/DELETE policy on `user_roles`, `staff_set_level` exists, and stored payloads have no `token`.
