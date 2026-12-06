@@ -1,6 +1,7 @@
 import { useLocale } from "@/lib/locale";
 import { supabase } from "@/integrations/supabase/client";
 import { LiveDisputes } from "@/components/site/StaffOps";
+import { CancellationReviews } from "@/components/site/CancellationReviews";
 import { createFileRoute } from "@tanstack/react-router";
 import { Gavel, LoaderCircle, RotateCcw, Sparkles, Timer } from "@/components/icons";
 import { useMemo, useRef, useState } from "react";
@@ -45,6 +46,7 @@ function DisputeOpsPage() {
   const { text } = useLocale();
   return (
     <div className="mt-8 space-y-6">
+      <CancellationReviews />
       <LiveDisputes />
       <Card>
         <CardContent className="p-5 text-sm leading-7 text-muted-foreground" data-no-localize>

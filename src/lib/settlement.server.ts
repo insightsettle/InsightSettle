@@ -2,7 +2,7 @@ import { disputeSplit, fundingLedger, releaseLedger, type FeeBreakdown, type Pay
 import { formatMoney, roundMoney } from "@/lib/money";
 import { TEST_CARD_REF_PREFIX } from "@/lib/test-card";
 
-async function lockedPricing(admin: any, dealId: string): Promise<{ breakdown: FeeBreakdown; payIn: PayInQuote } | null> {
+export async function lockedPricing(admin: any, dealId: string): Promise<{ breakdown: FeeBreakdown; payIn: PayInQuote } | null> {
   const { data: fund } = await admin
     .from("deal_transactions")
     .select("fx_quote_id")

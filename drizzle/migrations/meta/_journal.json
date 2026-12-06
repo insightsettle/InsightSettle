@@ -246,6 +246,13 @@
       "when": 1796518223564,
       "tag": "0046_fee_credit_notes",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796518283564,
+      "tag": "0047_cancellation_reviews",
+      "breakpoints": true
     }
   ]
 }

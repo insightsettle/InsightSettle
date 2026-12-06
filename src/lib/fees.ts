@@ -235,6 +235,23 @@ export function ledgerBalance(rows: LedgerRow[]) {
   return out;
 }
 
+/**
+ * Fee on cancellation (C05 proposed default, NOT yet ruled by a scholar):
+ * - cancelled before funding: nothing is charged (no fee is collected before funding);
+ * - funded, then cancelled or fully refunded: the fee already collected is RETAINED;
+ * - Insight fails to perform: the fee is refunded in full (fee + VAT, with a credit note).
+ * Change the default here, in one place, once the ruling is made ("retained" | "refunded").
+ * The payee's fee share is collected only from a release, so a full refund never collects it; its invoice line is
+ * credited either way (see creditNotesDue).
+ */
+export type FeeOnCancellation = "retained" | "refunded";
+export const FEE_ON_CANCELLATION_AFTER_FUNDING: FeeOnCancellation = "retained";
+
+/** The policy applied to one cancellation: Insight's own failure to perform always refunds the fee. */
+export function cancellationFeePolicy(insightFault: boolean, policy: FeeOnCancellation = FEE_ON_CANCELLATION_AFTER_FUNDING): FeeOnCancellation {
+  return insightFault ? "refunded" : policy;
+}
+
 /** Validates a GCC IBAN: country length + mod-97. */
 export const GCC_IBAN_LENGTHS: Record<string, number> = { SA: 24, AE: 23, BH: 22, QA: 29, KW: 30, OM: 23 };
 export function isValidGccIban(raw: string) {

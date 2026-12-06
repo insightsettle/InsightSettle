@@ -270,7 +270,7 @@ export const setDealStatus = createServerFn({ method: "POST" })
     const admin = await assertStaff(context, "finance");
     // IC-2 / K-8: a staff status change may only flag a deal; every money status comes from the provider or a dispute decision.
     if (!["under_review", "disputed"].includes(data.status))
-      throw new Error("The status control cannot move money. Use the dispute decision, cancellation review or provider confirmation.");
+      throw new Error("The status control cannot move money. Use the dispute decision, the cancellation review (Disputes › Cancellation reviews) or provider confirmation.");
     const { error } = await admin
       .from("deals")
       .update({
