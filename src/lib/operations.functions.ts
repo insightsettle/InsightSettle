@@ -144,6 +144,11 @@ export const resolveDisputeCase = createServerFn({ method: "POST" })
     const { fourEyesStep } = await import("@/lib/dispute-four-eyes");
     const step = fourEyesStep(dispute, context.userId, data.outcome, data.buyerPercent);
     if (step.kind === "mismatch") throw new Error("The approval must match the proposed decision. Propose a new decision instead.");
+    if (step.kind === "approve") {
+      // Independent approver: access not granted by the proposer and not granted in the last 24 hours.
+      const { assertIndependentApprover } = await import("@/lib/approver-independence.server");
+      await assertIndependentApprover(db, dispute.proposed_by, context.userId);
+    }
     if (step.kind === "propose") {
       const now = new Date().toISOString();
       const { error: pErr } = await db.from("disputes").update({

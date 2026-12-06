@@ -47,7 +47,9 @@ export const financeProposal = createServerFn({method:'POST'}).middleware([requi
 });
 export const financeApprove = createServerFn({method:'POST'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({id:z.string().uuid(),reason,key:z.string().uuid()}).parse(i)).handler(async({context,data})=>{
   const db=await staff(context,'admin');
-  const proposal=await checked(db.from('finance_records').select('kind,payload').eq('id',data.id).maybeSingle());
+  const proposal=await checked(db.from('finance_records').select('kind,payload,actor_id').eq('id',data.id).maybeSingle());
+  // Independent approver: not the proposer, access not granted by the proposer, and not granted in the last 24 hours.
+  if(proposal){ const { assertIndependentApprover } = await import('./approver-independence.server'); await assertIndependentApprover(db,proposal.actor_id,context.userId); }
   if(proposal?.kind==='provider_profile_proposal'&&proposal.payload?.profile?.status==='archived'){
     const blockers=await archiveCheck(db,String(proposal.payload.provider));
     if(blockers.length)throw new Error(`Archive blocked: ${blockers.join('; ')}`);

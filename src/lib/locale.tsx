@@ -1180,6 +1180,9 @@ const translations: Record<string, string> = {
   "Installation deliverable": "مخرج التسليم — التركيب",
   "Fund the deal to start delivery": "ادفع مبلغ الصفقة ليبدأ التسليم",
   "window for dispute review.": "فترة لمراجعة النزاع.",
+  "Approval refused: you made this proposal. A different admin must approve it.": "رُفض الاعتماد: أنت من قدّم هذا المقترح. يجب أن يعتمده مدير آخر.",
+  "Approval refused: your staff access was granted by the person who made this proposal. An admin whose access was not granted by them must approve it.": "رُفض الاعتماد: صلاحيتك في الفريق منحها لك صاحب هذا المقترح. يجب أن يعتمده مدير لم يمنحه صاحب المقترح صلاحيته.",
+  "Approval refused: your staff access was granted less than 24 hours ago. Another admin must approve it, or try again once your access is 24 hours old.": "رُفض الاعتماد: مُنحت صلاحيتك في الفريق قبل أقل من 24 ساعة. يجب أن يعتمده مدير آخر، أو أعد المحاولة بعد مرور 24 ساعة على منح الصلاحية.",
 };
 
 const dynamicTranslations: Array<[RegExp, (...matches: string[]) => string]> = [
