@@ -12,6 +12,30 @@ function tableMissing(error: any) {
   return code === "42P01" || code === "PGRST205" || /cancellation_requests/.test(String(error?.message ?? "")) && /exist|find/i.test(String(error?.message ?? ""));
 }
 
+/** Message shown to the buyer (EN · AR) when a release is attempted during a cancellation review. */
+export const RELEASE_PAUSED_MESSAGE =
+  "Release is paused while Insight reviews a cancellation request on this deal. · الإفراج متوقف أثناء مراجعة إنسايت لطلب إلغاء هذه الصفقة.";
+
+/** True when the deal has a cancellation request that is open (requested or proposed) or approved; false before 0047. */
+export async function cancellationBlocksRelease(db: any, dealId: string) {
+  const { data, error } = await db.from("cancellation_requests").select("id").eq("deal_id", dealId).in("status", ["requested", "proposed", "approved"]).limit(1);
+  if (error) { if (tableMissing(error)) return false; throw error; }
+  return (data ?? []).length > 0;
+}
+
+/** Any release, payout or refund in a non-failed state: the held amount is already moving. */
+export async function moneyMovingOut(db: any, dealId: string) {
+  const { data, error } = await db.from("deal_transactions").select("id").eq("deal_id", dealId).in("kind", ["release", "refund"]).in("status", ["pending", "processing", "succeeded"]).limit(1);
+  if (error) throw error;
+  return (data ?? []).length > 0;
+}
+
+function rpcMissing(error: any) {
+  const code = String(error?.code ?? "");
+  return code === "PGRST202" || code === "42883" || /apply_cancellation_refund|proposal_version/.test(String(error?.message ?? "")) && /exist|find|schema cache/i.test(String(error?.message ?? ""));
+}
+const NEEDS_0048 = "Cancellation approvals need database migration 0048_cancellation_release_guard. Nothing was changed.";
+
 export async function recordCancellationRequest(db: any, input: { dealId: string; userId: string; side: "buyer" | "seller"; reason: string }): Promise<"created" | "exists" | "unavailable"> {
   const { data: open, error: readError } = await db.from("cancellation_requests").select("id").eq("deal_id", input.dealId).in("status", [...OPEN_CANCELLATION]).limit(1);
   if (readError) { if (tableMissing(readError)) return "unavailable"; throw readError; }
@@ -25,7 +49,7 @@ export async function recordCancellationRequest(db: any, input: { dealId: string
   return "created";
 }
 
-export type CancellationDecision = { requestId: string; action: "refund" | "reject"; insightFault: boolean; note: string };
+export type CancellationDecision = { requestId: string; action: "refund" | "reject"; insightFault: boolean; note: string; proposalVersion?: number | undefined };
 
 export async function decideCancellationCore(db: any, notify: any, actorId: string, input: CancellationDecision) {
   const { data: req, error } = await db.from("cancellation_requests").select("*").eq("id", input.requestId).maybeSingle();
@@ -52,8 +76,11 @@ export async function decideCancellationCore(db: any, notify: any, actorId: stri
 
   if (!cancellableWithRefund(deal))
     throw new Error("This deal can no longer be cancelled with a refund: the funds are not held or the item has shipped. Use a dispute instead.");
+  if (deal.deal_type === "auction") throw new Error("Auction deals follow the auction rules. Use a dispute decision instead.");
   const { data: openDispute } = await db.from("disputes").select("id").eq("deal_id", deal.id).neq("status", "resolved").limit(1).maybeSingle();
   if (openDispute) throw new Error("A dispute is open on this deal. Decide the dispute instead.");
+  // (a) Never refund what is already moving out: any release, payout or refund that has not failed blocks the review.
+  if (await moneyMovingOut(db, deal.id)) throw new Error("A release, payout or refund already exists for this deal. The cancellation cannot be applied.");
 
   const step = cancellationStep(req, actorId, input.insightFault);
   if (step.kind === "mismatch") throw new Error("The approval must match the proposal, including whether Insight failed to perform. Propose again instead.");
@@ -61,9 +88,9 @@ export async function decideCancellationCore(db: any, notify: any, actorId: stri
   if (step.kind === "propose") {
     await assertEstablishedProposer(db, actorId);
     const { data: saved, error: pErr } = await db.from("cancellation_requests")
-      .update({ status: "proposed", proposed_by: actorId, proposed_at: now, proposed_note: input.note, proposed_insight_fault: input.insightFault, updated_at: now })
+      .update({ status: "proposed", proposed_by: actorId, proposed_at: now, proposed_note: input.note, proposed_insight_fault: input.insightFault, proposal_version: Number(req.proposal_version ?? 0) + 1, updated_at: now })
       .eq("id", req.id).in("status", [...OPEN_CANCELLATION]).select("id");
-    if (pErr) throw pErr;
+    if (pErr) throw rpcMissing(pErr) ? new Error(NEEDS_0048) : pErr;
     if (!saved?.length) throw new Error("This cancellation request is already closed.");
     await db.from("deal_events").insert({
       deal_id: deal.id, actor_id: actorId,
@@ -74,6 +101,9 @@ export async function decideCancellationCore(db: any, notify: any, actorId: stri
     return { ok: true, pending: true as const };
   }
 
+  // The approver must approve exactly the proposal they reviewed.
+  if (input.proposalVersion == null || Number(input.proposalVersion) !== Number(req.proposal_version ?? 0))
+    throw new Error("The proposal changed since you loaded it. Review the current proposal and approve again.");
   // Independent approver: access at least 24h older than the proposal, no grant in its chain by the proposer.
   await assertIndependentApprover(db, req.proposed_by, actorId, req.proposed_at);
   const { lockedPricing, simulateProviderConfirm } = await import("@/lib/settlement.server");
@@ -83,34 +113,20 @@ export async function decideCancellationCore(db: any, notify: any, actorId: stri
   const { data: funding } = await db.from("deal_transactions").select("id").eq("deal_id", deal.id).eq("kind", "funding").eq("status", "succeeded").is("milestone_id", null).limit(1).maybeSingle();
   if (!funding) throw new Error("No confirmed funding was found for this deal.");
 
-  // Claim the decision first, so two approvals can never both move money.
+  // (b) One locked database transaction re-checks everything (proposal version, held, not shipped, no dispute, no
+  // release/payout/refund in a non-failed state), creates the refund rows, approves the request and moves the deal
+  // to refunded only if it is still held. A concurrent release waits on the same deal row lock and is then refused.
   const decisionNote = `${req.proposed_note ?? ""}${input.note && input.note !== req.proposed_note ? ` · Approval note: ${input.note}` : ""}`.slice(0, 2000);
-  const { data: claimed, error: cErr } = await db.from("cancellation_requests")
-    .update({ status: "approved", decided_by: actorId, decided_at: now, decision_note: decisionNote, fee_policy: plan.feePolicy, updated_at: now })
-    .eq("id", req.id).eq("status", "proposed").select("id");
-  if (cErr) throw cErr;
-  if (!claimed?.length) throw new Error("This cancellation request was already decided.");
-
   const key = req.id.slice(0, 8);
   const note = `Cancellation review: ${decisionNote}`.slice(0, 500);
-  const rows: any[] = [{
-    deal_id: deal.id, kind: "refund", amount: plan.refund, fee: 0, currency: plan.currency, status: "processing", provider: "manual",
-    original_transaction_id: funding.id, idempotency_key: `${deal.ref}-REFUND-CANCEL-${key}`, note, created_by: actorId,
-  }];
-  if (plan.feeRefund) rows.push({
-    deal_id: deal.id, kind: "refund", amount: plan.feeRefund.total, fee: plan.feeRefund.fee, currency: plan.feeRefund.currency, status: "processing", provider: "manual",
-    original_transaction_id: funding.id, idempotency_key: `${deal.ref}-FEEREFUND-CANCEL-${key}`, note: `${note} · Insight fee and VAT refunded`.slice(0, 500), created_by: actorId,
+  const { data: applied, error: aErr } = await db.rpc("apply_cancellation_refund", {
+    _request: req.id, _actor: actorId, _proposal_version: Number(input.proposalVersion), _decision_note: decisionNote, _fee_policy: plan.feePolicy,
+    _funding: funding.id, _refund_amount: plan.refund, _refund_currency: plan.currency, _refund_key: `${deal.ref}-REFUND-CANCEL-${key}`,
+    _fee_total: plan.feeRefund?.total ?? null, _fee: plan.feeRefund?.fee ?? null, _fee_currency: plan.feeRefund?.currency ?? null,
+    _fee_key: plan.feeRefund ? `${deal.ref}-FEEREFUND-${req.proposed_insight_fault ? "FAULT" : "CANCEL"}-${key}` : null, _note: note,
   });
-  const { data: created, error: insertError } = await db.from("deal_transactions").insert(rows).select("id, idempotency_key");
-  if (insertError) {
-    await db.from("cancellation_requests").update({ status: "proposed", decided_by: null, decided_at: null, decision_note: null, fee_policy: null, updated_at: now }).eq("id", req.id);
-    throw new Error(`Could not record the cancellation refund: ${insertError.message}`);
-  }
-  const ids = (created ?? []).map((r: any) => r.id as string);
-  const feeTx = (created ?? []).find((r: any) => String(r.idempotency_key).includes("-FEEREFUND-"));
-  const mainTx = (created ?? []).find((r: any) => !String(r.idempotency_key).includes("-FEEREFUND-"));
-  await db.from("cancellation_requests").update({ refund_transaction_id: mainTx?.id ?? null, fee_refund_transaction_id: feeTx?.id ?? null }).eq("id", req.id);
-  await db.from("deals").update({ status: "refunded", cancelled_at: now, refunded_amount: plan.refund }).eq("id", deal.id);
+  if (aErr) throw rpcMissing(aErr) ? new Error(NEEDS_0048) : new Error(String(aErr.message ?? aErr));
+  const ids = [applied?.refund_id, applied?.fee_refund_id].filter(Boolean) as string[];
   const feeLine = plan.feeRefund ? "Insight fee and VAT refunded" : "Insight fee retained (fee-on-cancellation policy)";
   await db.from("deal_events").insert({ deal_id: deal.id, actor_id: actorId, title: "Deal cancelled — full refund to the buyer (approved by two staff members)", note: `${decisionNote} · ${feeLine}`.slice(0, 2000) });
   await audit("CANCELLATION_REFUND", { refund: plan.refund, currency: plan.currency, fee_policy: plan.feePolicy, fee_refund: plan.feeRefund, proposed_by: req.proposed_by, approved_by: actorId, transactions: ids });
@@ -142,7 +158,7 @@ export async function listCancellationReviewsCore(db: any) {
       id: r.id as string, status: r.status as string, reason: r.reason as string, requesterSide: r.requester_side as "buyer" | "seller",
       requestedBy: name(r.requested_by), createdAt: r.created_at as string,
       proposedBy: r.proposed_by as string | null, proposedByName: name(r.proposed_by), proposedAt: r.proposed_at as string | null,
-      proposedNote: r.proposed_note as string | null, proposedInsightFault: !!r.proposed_insight_fault,
+      proposedNote: r.proposed_note as string | null, proposedInsightFault: !!r.proposed_insight_fault, proposalVersion: Number(r.proposal_version ?? 0),
       decidedByName: name(r.decided_by), decidedAt: r.decided_at as string | null, decisionNote: r.decision_note as string | null, feePolicy: r.fee_policy as string | null,
       deal: deal ? { ref: deal.ref as string, title: deal.title as string, amount: Number(deal.amount), currency: deal.currency as string, status: deal.status as string, cancellable: cancellableWithRefund(deal) } : null,
       refund: plan ? { amount: plan.refund, currency: plan.currency } : null,

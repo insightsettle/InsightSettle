@@ -12,11 +12,32 @@ vi.mock("@/lib/approver-independence.server", () => ({
 }));
 
 // Column defaults the database would apply.
-const DEFAULTS: Record<string, Record<string, unknown>> = { cancellation_requests: { status: "requested", proposed_insight_fault: false } };
+const DEFAULTS: Record<string, Record<string, unknown>> = { cancellation_requests: { status: "requested", proposed_insight_fault: false, proposal_version: 0 } };
 // In-memory Data API substitute with the filters these code paths use.
 function database(tables: Record<string, any[]>) {
   let seq = 0;
-  return { from(table: string) {
+  return { async rpc(name: string, a: any) {
+    // Mirrors public.apply_cancellation_refund (0048), which is exercised for real in cancellation-race.test.ts.
+    if (name !== "apply_cancellation_refund") return { data: null, error: { code: "PGRST202", message: `Could not find the function ${name}` } };
+    const req = tables["cancellation_requests"]!.find(r => r.id === a._request);
+    const deal = tables["deals"]!.find(d => d.id === req.deal_id);
+    const fail = (message: string) => ({ data: null, error: { code: "P0001", message } });
+    if (req.status !== "proposed") return fail("This cancellation request was already decided or is not proposed");
+    if (Number(req.proposal_version ?? 0) !== a._proposal_version) return fail("The proposal changed since it was reviewed. Review it again");
+    if (!req.proposed_by || req.proposed_by === a._actor) return fail("A second staff member must approve the proposal");
+    if (deal.status !== "held") return fail("This deal can no longer be cancelled with a refund");
+    if (tables["deal_transactions"]!.some(t => t.deal_id === deal.id && ["release", "refund"].includes(t.kind) && ["pending", "processing", "succeeded"].includes(t.status)))
+      return fail("A release, payout or refund already exists for this deal; the cancellation cannot be applied");
+    const mk = (amount: number, fee: number, currency: string, key: string) => {
+      const row = { id: `deal_transactions-${++seq}`, created_at: new Date(Date.now() + seq).toISOString(), deal_id: deal.id, kind: "refund", amount, fee, currency, status: "processing", provider: "manual", original_transaction_id: a._funding, idempotency_key: key, note: a._note, created_by: a._actor, milestone_id: null };
+      tables["deal_transactions"]!.push(row); return row.id;
+    };
+    const refundId = mk(a._refund_amount, 0, a._refund_currency, a._refund_key);
+    const feeId = a._fee_total > 0 ? mk(a._fee_total, a._fee, a._fee_currency, a._fee_key) : null;
+    Object.assign(req, { status: "approved", decided_by: a._actor, decision_note: a._decision_note, fee_policy: a._fee_policy, refund_transaction_id: refundId, fee_refund_transaction_id: feeId });
+    Object.assign(deal, { status: "refunded", cancelled_at: new Date().toISOString(), refunded_amount: a._refund_amount });
+    return { data: { refund_id: refundId, fee_refund_id: feeId }, error: null };
+  }, from(table: string) {
     const filters: ((r: any) => boolean)[] = [];
     let patch: any; let inserted: any;
     const q: any = {
@@ -102,8 +123,9 @@ describe("cancellation review flow (server core, in-memory Data API)", () => {
     expect(await decideCancellationCore(db, notify, "staffA", { requestId: id, action: "refund", insightFault: false, note: "Not shipped; agreed terms allow it." })).toMatchObject({ pending: true });
     expect(tables["deal_transactions"]).toHaveLength(1); // a proposal moves no money
     expect(approver.established).toHaveLength(1);
-    await expect(decideCancellationCore(db, notify, "staffB", { requestId: id, action: "refund", insightFault: true, note: "Different decision" })).rejects.toThrow(/must match/);
-    const res = await decideCancellationCore(db, notify, "staffB", { requestId: id, action: "refund", insightFault: false, note: "Not shipped; agreed terms allow it." });
+    await expect(decideCancellationCore(db, notify, "staffB", { requestId: id, action: "refund", insightFault: true, note: "Different decision", proposalVersion: 1 })).rejects.toThrow(/must match/);
+    await expect(decideCancellationCore(db, notify, "staffB", { requestId: id, action: "refund", insightFault: false, note: "Stale page", proposalVersion: 0 })).rejects.toThrow(/proposal changed/);
+    const res = await decideCancellationCore(db, notify, "staffB", { requestId: id, action: "refund", insightFault: false, note: "Not shipped; agreed terms allow it.", proposalVersion: 1 });
     expect(res).toMatchObject({ status: "approved", refund: 150_000, feePolicy: "retained" });
     expect(approver.independent[0]?.slice(1, 3)).toEqual(["staffA", "staffB"]);
     const refund = tables["deal_transactions"]!.filter(t => t.kind === "refund");
@@ -126,7 +148,7 @@ describe("cancellation review flow (server core, in-memory Data API)", () => {
     await recordCancellationRequest(db, { dealId: "deal", userId: "seller", side: "seller", reason: "Cannot supply (fictional)." });
     const id = tables["cancellation_requests"]![0].id;
     await decideCancellationCore(db, notify, "staffA", { requestId: id, action: "refund", insightFault: true, note: "Insight onboarding error." });
-    await decideCancellationCore(db, notify, "staffB", { requestId: id, action: "refund", insightFault: true, note: "Insight onboarding error." });
+    await decideCancellationCore(db, notify, "staffB", { requestId: id, action: "refund", insightFault: true, note: "Insight onboarding error.", proposalVersion: 1 });
     const refunds = tables["deal_transactions"]!.filter(t => t.kind === "refund");
     expect(refunds.map(t => [t.amount, t.fee, t.status])).toEqual([[150_000, 0, "succeeded"], [splitPayIn.insightFee + splitPayIn.vatPayable, splitPayIn.insightFee, "succeeded"]]);
     const rows = tables["ledger_entries"]!;
@@ -135,11 +157,37 @@ describe("cancellation review flow (server core, in-memory Data API)", () => {
     expect(rows.filter(r => r.account === "vat_payable").reduce((s, r) => s + r.credit - r.debit, 0)).toBe(0);
     const notes = tables["tax_invoices"]!.filter(r => r.credit_note_of).map(r => [r.invoice_number, r.fee, r.vat, r.lines[0].reason]);
     expect(notes).toEqual([
-      ["INV-1008-P-CN1", -splitPayIn.insightFee, -splitPayIn.vatPayable, "fee_refund"],
+      ["INV-1008-P-CN1", -splitPayIn.insightFee, -splitPayIn.vatPayable, "fee_refund_fault"],
       ["INV-1008-R-CN1", -split.sellerShare, -split.sellerVat, "cancellation"],
     ]);
     expect(tables["cancellation_requests"]![0].fee_policy).toBe("refunded");
   }, 15_000);
+
+  it("QA #1: a release already pending or processing blocks the approval (JS check before the locked database step)", async () => {
+    const { recordCancellationRequest, decideCancellationCore, cancellationBlocksRelease, RELEASE_PAUSED_MESSAGE } = await import("./cancellation-review.server");
+    for (const status of ["pending", "processing"]) {
+      const { tables, db } = heldDeal();
+      await recordCancellationRequest(db, { dealId: "deal", userId: "buyer", side: "buyer", reason: "Changed plans." });
+      expect(await cancellationBlocksRelease(db, "deal")).toBe(true); // the buyer release and auto-release are frozen
+      expect(RELEASE_PAUSED_MESSAGE).toMatch(/Release is paused.*· الإفراج متوقف/);
+      const id = tables["cancellation_requests"]![0].id;
+      await decideCancellationCore(db, notify, "staffA", { requestId: id, action: "refund", insightFault: false, note: "Not shipped yet." });
+      // A release that got in before the review (e.g. a live provider still processing it).
+      tables["deal_transactions"]!.push({ id: `rel-${status}`, deal_id: "deal", kind: "release", status, amount: 150_000, currency: "SAR", milestone_id: null });
+      await expect(decideCancellationCore(db, notify, "staffB", { requestId: id, action: "refund", insightFault: false, note: "Not shipped yet.", proposalVersion: 1 }))
+        .rejects.toThrow(/release, payout or refund already exists/);
+      expect(tables["deals"]![0].status).toBe("held");
+      expect(tables["deal_transactions"]!.filter(t => t.kind === "refund")).toHaveLength(0);
+    }
+  });
+
+  it("a rejected request no longer freezes the release", async () => {
+    const { recordCancellationRequest, decideCancellationCore, cancellationBlocksRelease } = await import("./cancellation-review.server");
+    const { tables, db } = heldDeal();
+    await recordCancellationRequest(db, { dealId: "deal", userId: "buyer", side: "buyer", reason: "Changed plans." });
+    await decideCancellationCore(db, notify, "staffA", { requestId: tables["cancellation_requests"]![0].id, action: "reject", insightFault: false, note: "Terms do not allow it." });
+    expect(await cancellationBlocksRelease(db, "deal")).toBe(false);
+  });
 
   it("declining moves no money; a shipped deal cannot be refunded through the review", async () => {
     const { recordCancellationRequest, decideCancellationCore } = await import("./cancellation-review.server");

@@ -37,9 +37,9 @@ export function CancellationReviews() {
   const [saving, setSaving] = useState(false);
   const rows = list.data?.rows ?? [];
 
-  async function run(id: string, action: "refund" | "reject", note: string, insightFault: boolean) {
+  async function run(id: string, action: "refund" | "reject", note: string, insightFault: boolean, proposalVersion?: number) {
     setSaving(true); setError(null);
-    try { await decide({ data: { requestId: id, action, note, insightFault } }); await qc.invalidateQueries(); setForm((f) => ({ ...f, [id]: { note: "", insightFault: false } })); }
+    try { await decide({ data: { requestId: id, action, note, insightFault, ...(proposalVersion != null ? { proposalVersion } : {}) } }); await qc.invalidateQueries(); setForm((f) => ({ ...f, [id]: { note: "", insightFault: false } })); }
     catch (e) { setError(e instanceof Error ? e.message : text("Could not save the decision.", "تعذّر حفظ القرار.")); }
     finally { setSaving(false); }
   }
@@ -77,7 +77,7 @@ export function CancellationReviews() {
           <p className="mt-1">{r.proposedByName ?? "—"} · <bdi>{r.proposedAt ? fmt(r.proposedAt) : ""}</bdi></p>
           <p className="mt-1">{r.proposedNote}</p>
           {mine ? <p className="mt-2 text-warning">{text("Awaiting approval by a second staff member. You can revise it below.", "بانتظار اعتماد موظف ثانٍ. يمكنك تعديله أدناه.")}</p>
-            : <Button size="sm" className="mt-3" disabled={saving || !r.deal?.cancellable} onClick={() => void run(r.id, "refund", r.proposedNote ?? "", r.proposedInsightFault)}>{text("Approve cancellation and refund (second staff member)", "اعتماد الإلغاء والاسترداد (موظف ثانٍ)")}</Button>}
+            : <Button size="sm" className="mt-3" disabled={saving || !r.deal?.cancellable} onClick={() => void run(r.id, "refund", r.proposedNote ?? "", r.proposedInsightFault, r.proposalVersion)}>{text("Approve cancellation and refund (second staff member)", "اعتماد الإلغاء والاسترداد (موظف ثانٍ)")}</Button>}
         </div>}
         {!open && <p className="text-sm text-muted-foreground">{r.decidedByName ?? "—"}{r.decidedAt ? <> · <bdi>{fmt(r.decidedAt)}</bdi></> : null}{r.feePolicy ? ` · ${r.feePolicy === "retained" ? text("fee retained", "الرسوم محتفظ بها") : text("fee refunded", "رُدّت الرسوم")}` : ""}{r.decisionNote ? ` · ${r.decisionNote}` : ""}</p>}
         {open && <div className="space-y-3">

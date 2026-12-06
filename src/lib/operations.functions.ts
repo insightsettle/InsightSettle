@@ -75,6 +75,11 @@ export const openDisputeCase = createServerFn({ method: "POST" })
     const { data: open } = await openQ.limit(1).maybeSingle();
     if (open) throw new Error(milestone ? "A dispute is already open on this milestone." : "A dispute is already open on this deal.");
 
+    if (!milestone) {
+      const { cancellationBlocksRelease } = await import("@/lib/cancellation-review.server");
+      if (await cancellationBlocksRelease(db, deal.id))
+        throw new Error("Insight is reviewing a cancellation request on this deal. Wait for that decision before opening a dispute.");
+    }
     const now = Date.now();
     const { data: dispute, error } = await db
       .from("disputes")
@@ -338,7 +343,8 @@ export const cancelDeal = createServerFn({ method: "POST" })
 
     if (deal.status === "held") {
       // Recorded for the staff cancellation review (Disputes › Cancellation reviews): a refund needs two staff approvals.
-      const { recordCancellationRequest } = await import("@/lib/cancellation-review.server");
+      const { recordCancellationRequest, moneyMovingOut } = await import("@/lib/cancellation-review.server");
+      if (await moneyMovingOut(db, deal.id)) throw new Error("A release or refund is already in progress on this deal, so it can no longer be cancelled.");
       const recorded = await recordCancellationRequest(db, {
         dealId: deal.id, userId: context.userId, side: deal.buyer_id === context.userId ? "buyer" : "seller", reason: data.reason,
       });
@@ -378,11 +384,13 @@ export const listCancellationReviews = createServerFn({ method: "GET" })
  */
 export const decideCancellation = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((i: { requestId: string; action: "refund" | "reject"; insightFault?: boolean; note: string }) =>
+  .inputValidator((i: { requestId: string; action: "refund" | "reject"; insightFault?: boolean; note: string; proposalVersion?: number }) =>
     z.object({
       requestId: z.string().uuid(),
       action: z.enum(["refund", "reject"]),
       insightFault: z.boolean().optional().default(false),
+      /** Approval only: the proposal version the approver reviewed. */
+      proposalVersion: z.number().int().min(0).optional(),
       note: z.string().trim().min(5).max(2000),
     }).parse(i),
   )
