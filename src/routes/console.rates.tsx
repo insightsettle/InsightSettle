@@ -110,8 +110,8 @@ function RatesPage() {
             <div>
               <h2 className="text-lg font-bold">Currency rates</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                Base rate is the mid-market rate in SAR per 1 unit. The customer rate adds the
-                margin you set here — customers never see the margin.
+                Base rate is the mid-market rate in SAR per 1 unit. The customer rate adds the payment
+                provider's FX spread set here. The provider keeps the spread; it is not Insight revenue.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -138,9 +138,9 @@ function RatesPage() {
                 <tr>
                   <th className="px-3 py-3 font-semibold">Currency</th>
                   <th className="px-3 py-3 font-semibold">Base rate (SAR)</th>
-                  <th className="px-3 py-3 font-semibold">Margin %</th>
+                  <th className="px-3 py-3 font-semibold">Provider spread %</th>
                   <th className="px-3 py-3 font-semibold">Customer rate</th>
-                  <th className="px-3 py-3 font-semibold">Margin on {formatSAR(sample)}</th>
+                  <th className="px-3 py-3 font-semibold">Provider spread on {formatSAR(sample)}</th>
                   <th className="px-3 py-3 font-semibold">Updated</th>
                   <th className="px-3 py-3" />
                 </tr>
@@ -170,7 +170,7 @@ function RatesPage() {
                           type="number"
                           step="0.01"
                           value={(row.spread * 100).toFixed(2)}
-                          aria-label={`${row.code} margin percent`}
+                          aria-label={`${row.code} provider spread percent`}
                           onChange={(e) =>
                             patch(row.code, { spread: Number(e.target.value) / 100 })
                           }
@@ -180,7 +180,7 @@ function RatesPage() {
                       <td className="px-3 py-3 font-semibold text-primary">
                         {fmtRate(customerRate(row))}
                       </td>
-                      <td className="px-3 py-3">{formatSAR(quote.profit)}</td>
+                      <td className="px-3 py-3">{formatSAR(quote.providerSpread)}</td>
                       <td className="px-3 py-3 text-xs">
                         <span className={stale ? "text-warning" : "text-muted-foreground"}>
                           {row.updatedAt}
@@ -245,7 +245,7 @@ function RatesPage() {
                 />
               </div>
               <div>
-                <Label htmlFor="margin">Margin %</Label>
+                <Label htmlFor="margin">Provider spread %</Label>
                 <Input
                   id="margin"
                   type="number"
@@ -264,9 +264,9 @@ function RatesPage() {
 
         <Card>
           <CardContent className="p-5">
-            <h2 className="font-semibold">Margin preview</h2>
+            <h2 className="font-semibold">Provider spread preview</h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Change the sample deal value to see the expected margin per currency in the table.
+              Change the sample deal value to see the provider's expected spread per currency in the table.
             </p>
             <div className="mt-4">
               <Label htmlFor="sample">Sample deal value (SAR)</Label>
@@ -294,7 +294,7 @@ function RatesPage() {
                   },
                 ),
               )}{" "}
-              — the difference is platform revenue.
+              — the difference is the payment provider's FX spread, not Insight revenue.
             </p>
           </CardContent>
         </Card>
