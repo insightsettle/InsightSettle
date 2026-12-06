@@ -225,6 +225,20 @@
       "when": 1796518043564,
       "tag": "0043_strip_card_details_from_provider_payloads",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796518103564,
+      "tag": "0044_seed_vat_rates",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796518163564,
+      "tag": "0045_seed_auction_fee_settings",
+      "breakpoints": true
     }
   ]
 }
