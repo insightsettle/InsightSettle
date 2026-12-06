@@ -22,7 +22,7 @@ export const Route = createFileRoute("/api/public/finance-webhook/$provider/$env
         let body: any;
         try { body = JSON.parse(raw); } catch { return json({ accepted: false, reason: "malformed_event" }, 400); }
 
-        const [{ checkWebhook }, { readMoyasarKeys, handleMoyasarPayment }] = await Promise.all([import("@/lib/finance/moyasar"), import("@/lib/finance/moyasar.server")]);
+        const [{ checkWebhook, webhookReply }, { readMoyasarKeys, handleMoyasarPayment }] = await Promise.all([import("@/lib/finance/moyasar"), import("@/lib/finance/moyasar.server")]);
         const decision = await checkWebhook(body, readMoyasarKeys().webhookSecret);
         if (!decision.ok) return json({ accepted: false, reason: decision.reason }, decision.status);
 
@@ -42,7 +42,9 @@ export const Route = createFileRoute("/api/public/finance-webhook/$provider/$env
         try {
           const r = await handleMoyasarPayment(decision.paymentId, "webhook");
           await admin.from("provider_webhook_events").update({ outcome: r.outcome }).eq("provider", "moyasar").eq("event_id", decision.eventId);
-          return json({ accepted: true }, 200);
+          // `processing` (another request is applying this payment right now) answers 503 so the provider retries.
+          const reply = webhookReply(r.outcome);
+          return json(reply.body, reply.status);
         } catch (e) {
           // A non-2xx reply makes the provider retry later; the path is idempotent.
           console.error("provider webhook could not be processed", e instanceof Error ? e.message : "error");

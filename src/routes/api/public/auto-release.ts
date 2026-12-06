@@ -4,7 +4,8 @@ import { authenticateCronRequest } from "@/integrations/supabase/cron-auth";
 
 /**
  * Scheduled job (every 10 minutes): runs the automatic release after the inspection period, then lets the
- * simulated payment provider confirm any simulated transaction still processing.
+ * simulated payment provider confirm any simulated transaction still processing, and retries sandbox card payments
+ * whose apply was interrupted (staff are alerted if one stays unapplied).
  * Called only by the scheduled job (cron secret required).
  */
 export const Route = createFileRoute("/api/public/auto-release")({
@@ -29,7 +30,10 @@ export const Route = createFileRoute("/api/public/auto-release")({
           const { runMilestoneJobs } = await import("@/lib/milestones.server");
           const milestones = await runMilestoneJobs(admin, notify);
           const confirmed = await sweepSimulatedTransactions(admin, notify);
-          return Response.json({ ok: true, started: started ?? 0, netted, milestones, confirmed, auctions });
+          // Sandbox card payments verified at the provider but left unapplied by an interrupted attempt.
+          const { sweepStaleMoyasarPayments } = await import("@/lib/finance/moyasar.server");
+          const cardPayments = await sweepStaleMoyasarPayments().catch((e) => { console.error("card payment sweep failed", e instanceof Error ? e.message : "error"); return null; });
+          return Response.json({ ok: true, started: started ?? 0, netted, milestones, confirmed, auctions, cardPayments });
         } catch (e) {
           console.error("auto-release job failed", e);
           return Response.json({ ok: false }, { status: 500 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertTestKeys, checkPayment, checkWebhook, isTestPublishable, isTestSecret, keyState, processPayment, safeEqual, toHalalas, type MoyasarPayment, type PaymentDeps, type PaymentFields, type QuoteInfo } from './finance/moyasar';
+import { APPLYING_TAKEOVER_MS, assertTestKeys, checkPayment, checkWebhook, isTestPublishable, isTestSecret, keyState, processPayment, safeEqual, sweepUnappliedPayments, toHalalas, webhookReply, type MoyasarPayment, type PaymentDeps, type PaymentFields, type PaymentOutcome, type QuoteInfo } from './finance/moyasar';
 import { moyasarAdapter } from './finance/adapters/moyasar';
 import { liveFlags } from './finance/providers';
 import { SEED_PROVIDERS } from './finance/provider-config';
@@ -204,3 +204,78 @@ describe('provider registry', () => {
     expect(r.provider).not.toBe('moyasar');
   });
 });
+
+/** A store that behaves like the server one: an `applying` claim younger than the takeover window cannot be taken. */
+function timedHarness(payment: MoyasarPayment, opts: { fundOk?: boolean } = {}) {
+  const rows = new Map<string, PaymentFields & { transaction_id?: string | null; updated_at: number }>();
+  const calls = { fund: 0, alerts: [] as string[], fundInput: [] as unknown[] };
+  const q: QuoteInfo = { id: QUOTE, dealId: DEAL, buyerId: 'buyer', total: 2060, currency: 'SAR', milestoneId: null, routeProvider: 'moyasar' };
+  const deps: PaymentDeps = {
+    async fetchPayment() { return payment; },
+    async loadQuote(id) { return id === q.id ? q : null; },
+    store: {
+      async get(id) { const r = rows.get(id); return r ? { status: r.status, deal_id: r.deal_id, transaction_id: r.transaction_id ?? null, updated_at: new Date(r.updated_at).toISOString() } : null; },
+      async claim(id, f) {
+        const r = rows.get(id);
+        const free = !r || ['received', 'failed', 'rejected', 'needs_review'].includes(r.status) || (r.status === 'applying' && r.updated_at < Date.now() - APPLYING_TAKEOVER_MS);
+        if (!free) return false; rows.set(id, { ...r, ...f, updated_at: Date.now() }); return true;
+      },
+      async record(id, f, reversal) { const r = rows.get(id); if (r?.status === 'applied' && !reversal) return; rows.set(id, { ...r, ...f, updated_at: Date.now() }); },
+      async otherAppliedForQuote(quoteId, id) { return [...rows].some(([k, r]) => k !== id && r.fx_quote_id === quoteId && r.status === 'applied'); },
+    },
+    async fund(input) { calls.fund++; calls.fundInput.push(input); return opts.fundOk === false ? { ok: false, message: 'Your exchange rate has expired. Please request a new quote.' } : { ok: true, message: 'ok', transactionId: 'tx-1' }; },
+    async alertStaff(_d, title) { calls.alerts.push(title); },
+  };
+  const applying = (ageMs: number) => rows.set(PAY, { status: 'applying', provider_status: 'paid', deal_id: DEAL, fx_quote_id: QUOTE, milestone_id: null, amount_minor: 206000, currency: 'SAR', reason: null, response: {}, source: 'callback', updated_at: Date.now() - ageMs });
+  return { deps, rows, calls, applying };
+}
+
+describe('webhook while the same payment is being applied', () => {
+  it('processing answers 503 processing_retry so the provider retries; every other outcome answers 200', () => {
+    expect(webhookReply('processing')).toEqual({ status: 503, body: { accepted: false, reason: 'processing_retry' } });
+    for (const o of ['applied', 'failed', 'pending', 'rejected', 'needs_review', 'reversed'] as PaymentOutcome['outcome'][])
+      expect(webhookReply(o)).toEqual({ status: 200, body: { accepted: true } });
+  });
+  it('a fresh claim held by the callback makes the webhook answer processing (retry), and the retry sees it applied', async () => {
+    const h = timedHarness(paid());
+    h.applying(1_000);
+    const first = await processPayment(h.deps, PAY, 'webhook');
+    expect(first.outcome).toBe('processing'); expect(webhookReply(first.outcome).status).toBe(503); expect(h.calls.fund).toBe(0);
+    h.rows.set(PAY, { ...h.rows.get(PAY)!, status: 'applied', transaction_id: 'tx-1' }); // the callback finishes
+    const retry = await processPayment(h.deps, PAY, 'webhook');
+    expect(retry).toMatchObject({ outcome: 'applied', idempotent: true, transactionId: 'tx-1' }); expect(webhookReply(retry.outcome).status).toBe(200);
+  });
+  it('a stale applying claim (older than the takeover window) is recovered by the next webhook and staff are told', async () => {
+    const h = timedHarness(paid());
+    h.applying(APPLYING_TAKEOVER_MS + 5_000);
+    expect(await processPayment(h.deps, PAY, 'webhook')).toMatchObject({ outcome: 'applied', transactionId: 'tx-1' });
+    expect(h.calls.fund).toBe(1);
+    expect(h.calls.alerts).toEqual(['Provider payment apply resumed (sandbox)']);
+    expect(h.rows.get(PAY)).toMatchObject({ status: 'applied', transaction_id: 'tx-1' });
+  });
+  it('a claim just inside the window is not taken over', async () => {
+    const h = timedHarness(paid());
+    h.applying(APPLYING_TAKEOVER_MS - 5_000);
+    expect((await processPayment(h.deps, PAY, 'callback')).outcome).toBe('processing'); expect(h.calls.fund).toBe(0);
+  });
+});
+
+describe('scheduled safety net for payments that stay unapplied', () => {
+  it('retries each stale claim, alerts staff once for one that is still unapplied, and never twice', async () => {
+    const alerts: string[] = [], marked: string[] = [];
+    const outcomes: Record<string, PaymentOutcome['outcome'] | 'throw'> = { a: 'applied', b: 'throw', c: 'throw', d: 'needs_review', e: 'processing' };
+    const out = await sweepUnappliedPayments({
+      async listStale(olderThan) { expect(Date.parse(olderThan)).toBeLessThanOrEqual(Date.now() - APPLYING_TAKEOVER_MS); return [
+        { paymentId: 'a', dealId: DEAL, alerted: false }, { paymentId: 'b', dealId: DEAL, alerted: false }, { paymentId: 'c', dealId: DEAL, alerted: true },
+        { paymentId: 'd', dealId: DEAL, alerted: false }, { paymentId: 'e', dealId: DEAL, alerted: false }]; },
+      async retry(id) { const o = outcomes[id]!; if (o === 'throw') throw new Error('provider_http_503'); return { outcome: o, dealId: DEAL }; },
+      async markAlerted(id) { marked.push(id); },
+      async alertStaff(_d, title) { alerts.push(title); },
+    });
+    expect(out).toEqual({ checked: 5, applied: 1, alerted: 2 });
+    expect(marked).toEqual(['b', 'e']);
+    expect(alerts).toEqual(['Provider payment still not applied (sandbox)', 'Provider payment still not applied (sandbox)']);
+  });
+});
+
+

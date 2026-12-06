@@ -99,7 +99,18 @@ export async function checkWebhook(body: unknown, secret: string | undefined): P
   return { ok: true, kind: 'payment', eventId, type, paymentId: data['id'] };
 }
 
-export type StoredPayment = { status: string; deal_id: string | null; transaction_id: string | null };
+export type StoredPayment = { status: string; deal_id: string | null; transaction_id: string | null; updated_at?: string | null };
+
+/** A claim in `applying` older than this is treated as abandoned and may be taken over by the next callback or webhook. */
+export const APPLYING_TAKEOVER_MS = 120_000;
+
+/**
+ * Webhook reply for an outcome. `processing` means another request holds the apply claim right now: answer non-2xx
+ * so the provider retries later (the retry is idempotent and finishes or takes over a stale claim).
+ */
+export function webhookReply(outcome: PaymentOutcome['outcome']): { status: number; body: { accepted: boolean; reason?: string } } {
+  return outcome === 'processing' ? { status: 503, body: { accepted: false, reason: 'processing_retry' } } : { status: 200, body: { accepted: true } };
+}
 export type QuoteInfo = { id: string; dealId: string; buyerId: string; total: number | string; currency: string; milestoneId: string | null; routeProvider: string };
 export type PaymentFields = { status: string; provider_status: string; deal_id: string | null; fx_quote_id: string | null; milestone_id: string | null; amount_minor: number | null; currency: string | null; reason: string | null; transaction_id?: string | null; response: unknown; source: string };
 export type PaymentDeps = {
@@ -124,7 +135,7 @@ export type PaymentOutcome = { outcome: 'applied' | 'failed' | 'pending' | 'reje
  * against the accepted quote, and funds the deal at most once per provider payment id.
  * A failed payment is recorded as a failed attempt; the deal is not touched.
  */
-export async function processPayment(deps: PaymentDeps, paymentId: string, source: 'callback' | 'webhook'): Promise<PaymentOutcome> {
+export async function processPayment(deps: PaymentDeps, paymentId: string, source: 'callback' | 'webhook' | 'sweep'): Promise<PaymentOutcome> {
   if (!isUuid(paymentId)) return { outcome: 'rejected', dealId: null, reason: 'invalid_payment_id' };
   const p = await deps.fetchPayment(paymentId);
   if (p.id !== paymentId) return { outcome: 'rejected', dealId: null, reason: 'payment_id_mismatch' };
@@ -162,6 +173,9 @@ export async function processPayment(deps: PaymentDeps, paymentId: string, sourc
     const now = await deps.store.get(paymentId);
     return now?.status === 'applied' ? { outcome: 'applied', dealId, transactionId: now.transaction_id, idempotent: true } : { outcome: 'processing', dealId };
   }
+  // We took over a claim another request abandoned (older than APPLYING_TAKEOVER_MS): say so, then finish the apply.
+  if (existing?.status === 'applying')
+    await deps.alertStaff?.(dealId, 'Provider payment apply resumed (sandbox)', 'An earlier attempt to apply a verified test payment stopped before finishing. It was resumed automatically; no second payment is created.');
   const review = async (reason: string): Promise<PaymentOutcome> => {
     await deps.store.record(paymentId, { ...base, status: 'needs_review', reason });
     await deps.alertStaff?.(dealId, 'Provider payment needs review (sandbox)', `A test payment was paid at the provider but was not applied to the deal: ${reason}`);
@@ -175,4 +189,31 @@ export async function processPayment(deps: PaymentDeps, paymentId: string, sourc
   try { await deps.store.record(paymentId, { ...base, status: 'applied', reason: null, transaction_id: funded.transactionId ?? null }); }
   catch { return review('duplicate_payment_for_quote'); }
   return { outcome: 'applied', dealId, transactionId: funded.transactionId ?? null };
+}
+
+/**
+ * Scheduled safety net for verified payments that stay unapplied (an `applying` claim older than the takeover window,
+ * for example after the provider stopped retrying). Each one goes through the same idempotent path once more; if it is
+ * still not applied, staff are alerted once per stuck claim.
+ */
+export type SweepDeps = {
+  listStale(olderThanIso: string): Promise<{ paymentId: string; dealId: string | null; alerted: boolean }[]>;
+  retry(paymentId: string): Promise<PaymentOutcome>;
+  markAlerted(paymentId: string): Promise<void>;
+  alertStaff(dealId: string | null, title: string, body: string): Promise<void>;
+};
+export async function sweepUnappliedPayments(deps: SweepDeps, now = Date.now()) {
+  const stale = await deps.listStale(new Date(now - APPLYING_TAKEOVER_MS).toISOString());
+  let applied = 0, alerted = 0;
+  for (const row of stale) {
+    let outcome: PaymentOutcome['outcome'] | 'error' = 'error';
+    try { outcome = (await deps.retry(row.paymentId)).outcome; } catch { /* alert below */ }
+    if (outcome === 'applied') { applied++; continue; }
+    // needs_review / failed / rejected / reversed already record and alert on their own.
+    if (['needs_review', 'failed', 'rejected', 'reversed'].includes(outcome) || row.alerted) continue;
+    await deps.alertStaff(row.dealId, 'Provider payment still not applied (sandbox)', 'A verified test payment is still waiting to be applied to its deal after an interrupted attempt. Check the deal and the provider payment record; the customer was told not to pay again.');
+    await deps.markAlerted(row.paymentId);
+    alerted++;
+  }
+  return { checked: stale.length, applied, alerted };
 }
