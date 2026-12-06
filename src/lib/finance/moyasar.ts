@@ -126,6 +126,28 @@ export function sanitizePayment(p: unknown): Record<string, unknown> {
   return out;
 }
 
+/**
+ * What is kept of ANY stored webhook event, whatever its type: id, type, created_at, live, and its data minimised
+ * (the one-time verification code for `webhook_verification`, sanitizePayment for everything else). The secret token
+ * and every card detail are dropped.
+ */
+export function sanitizeWebhookEvent(body: unknown): Record<string, unknown> {
+  const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (typeof b['id'] === 'string') out['id'] = b['id'].slice(0, 80);
+  if (typeof b['type'] === 'string') out['type'] = b['type'].slice(0, 60);
+  if (typeof b['created_at'] === 'string') out['created_at'] = b['created_at'].slice(0, 40);
+  if (typeof b['live'] === 'boolean') out['live'] = b['live'];
+  const data = (b['data'] && typeof b['data'] === 'object' ? b['data'] : {}) as Record<string, unknown>;
+  if (out['type'] === 'webhook_verification') {
+    const v: Record<string, string> = {};
+    if (typeof data['verification_code'] === 'string') v['verification_code'] = data['verification_code'].slice(0, 20);
+    if (typeof data['webhook_id'] === 'string') v['webhook_id'] = data['webhook_id'].slice(0, 80);
+    out['data'] = v;
+  } else out['data'] = sanitizePayment(data);
+  return out;
+}
+
 /** The provider's own creation time of a payment, when it is a readable time not in the future (small clock skew allowed). */
 export function paymentCreatedAt(p: MoyasarPayment, now = Date.now()): string | undefined {
   const raw = p['created_at'];

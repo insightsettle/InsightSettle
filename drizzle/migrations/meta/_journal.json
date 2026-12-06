@@ -218,6 +218,13 @@
       "when": 1796518012152,
       "tag": "0042_user_roles_server_only",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796518043564,
+      "tag": "0043_strip_card_details_from_provider_payloads",
+      "breakpoints": true
     }
   ]
 }
