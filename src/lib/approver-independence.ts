@@ -6,10 +6,12 @@
  * An approval is refused when:
  *  - the approver is the proposer;
  *  - the approver's current staff access is not at least 24 hours older than the proposal;
- *  - anyone in the approver's grant chain (who granted the approver, who granted that person, … up to MAX_CHAIN_DEPTH)
- *    is the proposer. Grants are read from both kinds of audit row: the `audit_roles` trigger rows (INSERT/UPDATE on
- *    user_roles, actor = auth.uid() of whoever wrote the row) and the STAFF_LEVEL rows written by setStaffRole;
- *  - that history is missing, truncated or deeper than MAX_CHAIN_DEPTH (fail closed).
+ *  - anyone in the approver's grant chain (who granted the approver in ANY period, who granted that person, … up to
+ *    MAX_CHAIN_DEPTH) is the proposer; re-saving one's own level or a cycle back to the approver cannot hide a grant.
+ *    Grants are read from both kinds of audit row: the `audit_roles` trigger rows (INSERT/UPDATE on user_roles,
+ *    actor = auth.uid() of whoever wrote the row) and the STAFF_LEVEL rows written by setStaffRole;
+ *  - that history is missing, truncated, deeper than MAX_CHAIN_DEPTH, or explains someone's access only by
+ *    themselves (fail closed).
  * A role row written outside the app (no actor on its trigger row and no STAFF_LEVEL row next to it) is a platform
  * grant: it ends the chain.
  */
@@ -76,34 +78,33 @@ export async function checkApproverIndependence(input: {
   if (stamps.some(Number.isNaN) || Number.isNaN(proposalAt)) return refuse("history_incomplete");
   if (proposalAt - Math.max(...stamps) < APPROVER_COOLING_OFF_MS) return refuse("granted_recently");
 
-  // 2. Nobody in the grant chain may be the proposer.
+  // 2. Nobody in the grant chain may be the proposer. The approver's WHOLE history counts (every grant they ever
+  //    received, in any period), so re-saving one's own level or a cycle back to the approver cannot hide a grant.
   const own = await input.history(approverId);
   if (!own.complete) return refuse("history_incomplete");
-  const queue: { user: string; at: number; depth: number }[] = [];
-  for (const r of roles) {
-    const grants = own.grants.filter((g) => g.role_row_id === r.id);
-    if (!grants.length) return refuse("history_incomplete"); // a current role with no audit row: cannot tell who granted it
-    for (const g of grants) for (const a of grantersOf(g, own.levels)) {
-      if (a === proposerId) return refuse("granted_by_proposer");
-      queue.push({ user: a, at: time(g.created_at), depth: 1 });
-    }
-  }
+  for (const r of roles) if (!own.grants.some((g) => g.role_row_id === r.id)) return refuse("history_incomplete"); // current role without an audit row
+  const queue: { user: string; at: number; depth: number }[] = [{ user: approverId, at: Infinity, depth: 0 }];
   const seen = new Map<string, number>();
   while (queue.length) {
     const item = queue.shift()!;
-    if (item.user === approverId) continue;
-    if ((seen.get(item.user) ?? -Infinity) >= item.at) continue;
+    if ((seen.get(item.user) ?? -Infinity) >= item.at) continue; // visited (cycles end here)
     seen.set(item.user, item.at);
     if (item.depth > MAX_CHAIN_DEPTH || Number.isNaN(item.at)) return refuse("history_incomplete");
-    const h = await input.history(item.user);
+    const h = item.user === approverId ? own : await input.history(item.user);
     if (!h.complete) return refuse("history_incomplete");
-    // Every staff grant this granter had received by the time they granted (any period: conservative).
+    // Every staff grant this person had received by the time they granted (the approver: all of them).
     const grants = h.grants.filter((g) => STAFF_ROLE_SET.has(String(g.role)) && !(time(g.created_at) > item.at + MATCH_SKEW_MS));
-    if (!grants.length) return refuse("history_incomplete");
-    for (const g of grants) for (const a of grantersOf(g, h.levels)) {
-      if (a === proposerId) return refuse("granted_by_proposer");
-      queue.push({ user: a, at: time(g.created_at), depth: item.depth + 1 });
+    let rooted = false;
+    for (const g of grants) {
+      const by = grantersOf(g, h.levels);
+      // A platform grant (no actor) or one by somebody else explains the access; a self-grant alone does not.
+      if (!by.length || by.some((a) => a !== item.user)) rooted = true;
+      for (const a of by) {
+        if (a === proposerId) return refuse("granted_by_proposer");
+        if (a !== item.user) queue.push({ user: a, at: time(g.created_at), depth: item.depth + 1 });
+      }
     }
+    if (!rooted) return refuse("history_incomplete");
   }
   return { ok: true };
 }

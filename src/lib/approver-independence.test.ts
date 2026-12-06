@@ -108,6 +108,34 @@ describe("independent approver (four-eyes)", () => {
   });
 });
 
+describe("QA round 2: laundering a grant by re-saving or through a cycle", () => {
+  it("N1: A sets B to admin; B re-saves their own level; 24h later B approves A's proposal: refused", async () => {
+    const w = world().platform(A, 1000).setLevel(A, B, "admin", 300).setLevel(B, B, "admin", 200);
+    expect(w.roles.get(B)!.every((r) => Date.parse(r.created_at) === Date.parse(ago(200)))).toBe(true); // current rows come from B's own re-save
+    expect(await w.check(B)).toMatchObject({ ok: false, reason: "granted_by_proposer" });
+  });
+  it("N1 via a direct insert by the approver themselves: still refused", async () => {
+    expect(await world().platform(A, 1000).setLevel(A, B, "admin", 300).directInsert(B, B, 200).check(B)).toMatchObject({ ok: false, reason: "granted_by_proposer" });
+  });
+  it("N2: A→B, B→C, C re-grants B, then B approves: refused", async () => {
+    const w = world().platform(A, 1000).setLevel(A, B, "admin", 400).setLevel(B, C, "admin", 300).setLevel(C, B, "none", 250).setLevel(C, B, "admin", 249);
+    expect(await w.check(B)).toMatchObject({ ok: false, reason: "granted_by_proposer" });
+  });
+  it("N2b: A→B, B→C, C re-grants B, B re-grants C, then C approves: refused (and the cycle ends)", async () => {
+    const w = world().platform(A, 1000).setLevel(A, B, "admin", 400).setLevel(B, C, "admin", 300).setLevel(C, B, "admin", 250).setLevel(B, C, "admin", 200);
+    expect(await w.check(C)).toMatchObject({ ok: false, reason: "granted_by_proposer" });
+    // A pure cycle with no proposer in it terminates and passes when it is rooted in a platform grant.
+    const ok = world().platform(A, 1000).platform(B, 1000).setLevel(B, C, "admin", 300).setLevel(C, B, "admin", 250).setLevel(B, C, "admin", 200);
+    expect(await ok.check(C)).toEqual({ ok: true });
+  });
+  it("access explained only by self-grants fails closed", async () => {
+    expect(await world().platform(A, 1000).setLevel(B, B, "admin", 200).check(B)).toMatchObject({ ok: false, reason: "history_incomplete" });
+  });
+  it("a legitimate approval between two platform-seeded admins still passes", async () => {
+    expect(await world().platform(A, 24 * 60).platform(F, 24 * 60).check(F, 2)).toEqual({ ok: true });
+  });
+});
+
 describe("independent approver: server loader", () => {
   function fakeDb(tables: { roles: any[]; trigger: any[]; level: any[] }) {
     const calls: { table: string; filters: [string, unknown][]; ranges: [number, number][] }[] = [];
