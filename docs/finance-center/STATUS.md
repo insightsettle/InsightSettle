@@ -209,3 +209,18 @@ Run through the normal screens with fictional accounts. Nothing published.
 - The card form's stylesheet file (its file name contains the provider name) is linked in the page source of every page in the dev preview; not visible text.
 - Minimum fee makes a SAR 500 deal cost SAR 149.60 in fees (existing pricing, unchanged).
 - Still untested: refunds/voids, payouts, milestone payments, auction winner payment, 375px run of the paid flow, the published site.
+
+## Risk fixes after the sandbox test (6 Dec 2026, branch `fix/moyasar-sandbox-risks`)
+
+Code only; no migration, nothing applied to the hosted database, nothing published. Test mode only.
+
+| Risk | Fix |
+|---|---|
+| Four-eyes could be gamed: an admin promoted a demo account, approved their own proposal with it, then removed the role | `src/lib/approver-independence*.ts`, called by `financeApprove` (all finance_records approvals) and by the approval step of `resolveDisputeCase`. Refused when the approver is the proposer, when the approver's current admin/staff access was granted by the proposer (STAFF_LEVEL entries in `audit_logs`, written by `setStaffRole`), or when that access is less than 24 hours old (`user_roles.created_at` or the latest level change). Clear English/Arabic message. Roles added outside the app have no grant actor, so only the 24-hour rule applies to them. |
+| Webhook during an in-flight apply answered 200, so Moyasar never retried | `processing` now answers **503 `processing_retry`**. A claim in `applying` older than `APPLYING_TAKEOVER_MS` (2 minutes, unchanged) is taken over by the next callback or webhook and staff are alerted. The 10-minute auto-release job also retries stale claims and alerts staff once if one is still unapplied. A funding row left `processing` by the interrupted attempt is confirmed on the retry (same quote only). |
+| Paid at Moyasar before the quote expired, applied after → `needs_review` | The provider's verified `created_at` is passed into `fundDealCore`; only for a server-verified payment the quote's expiry is checked against that time. Every other check unchanged; payments created after expiry and duplicates for one quote stay `needs_review`; the simulated provider still uses the wall clock. |
+| Real test-mode capture labelled `SIM-…` / "(simulated)" / `captured_simulated` | Verified card fundings are confirmed by `confirmVerifiedTestPayment`: reference `CARD-TEST-xxxxxxxx`, "Funding confirmed by the payment provider (test mode)", staff view `captured_test_mode`, deal page custody note says test card. Provider code stays `manual` (D-68). The global demo banner and the dashboard's aggregate line are unchanged. |
+| Full provider payment stored | `provider_payments.response` and the payment inside stored webhook events keep only id, status, amount, currency, our metadata keys, created_at and a masked last 4. Existing rows are not rewritten. |
+| Failed-payment message English on the Arabic pay page | Arabic added. |
+
+Tests: `approver-independence.test.ts`, `deal-funding-verified.test.ts`, `test-card.test.ts`, `payment-copy.test.ts`, more cases in `moyasar.test.ts`.
