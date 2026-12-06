@@ -1,5 +1,5 @@
 import { disputeSplit, fundingLedger, releaseLedger, type FeeBreakdown, type PayInQuote } from "@/lib/fees";
-import { roundMoney } from "@/lib/money";
+import { formatMoney, roundMoney } from "@/lib/money";
 import { TEST_CARD_REF_PREFIX } from "@/lib/test-card";
 
 async function lockedPricing(admin: any, dealId: string): Promise<{ breakdown: FeeBreakdown; payIn: PayInQuote } | null> {
@@ -41,11 +41,83 @@ export async function issueFundingInvoice(admin: any, dealId: string, milestoneI
   if (error && String(error.code) !== "23505") throw error;
 }
 
+/** Closed deal statuses: no more money moves on the whole deal. */
+const CLOSED_DEAL = ["released", "completed", "refunded", "partially_refunded", "cancelled", "rejected"];
+const OPEN_TX = ["pending", "processing"];
+
+/** Missing column or relation: the migration that adds credit notes (0046) is not applied yet. */
+function schemaMissing(error: any) {
+  const code = String(error?.code ?? "");
+  return code === "42703" || code === "42P01" || code === "PGRST204" || code === "PGRST205" || /credit_note_of/.test(String(error?.message ?? ""));
+}
+
+/**
+ * Credit notes (negative tax invoices linked to the original) for every fee share invoiced but not kept: a dispute
+ * decision that pro-rates the supplier share, a full refund with no release, or a refunded fee. Runs after each
+ * confirmed settlement and is a no-op until the deal (or the milestone) is final. Numbers name the original,
+ * e.g. INV-1007-R-CN1; a repeat run finds nothing due, and the unique number stops a concurrent duplicate.
+ * Never fails the settlement: the money has already moved; R4 flags any invoice/ledger difference.
+ */
+export async function issueDueCreditNotes(admin: any, dealId: string) {
+  try {
+    const { data: invoices, error: invError } = await admin.from("tax_invoices")
+      .select("id,invoice_number,fee,vat_rate,vat,total,currency,issued_at,milestone_id,lines,credit_note_of").eq("deal_id", dealId);
+    if (invError) {
+      if (schemaMissing(invError)) { console.warn(`[credit-notes] migration 0046_fee_credit_notes is not applied; no credit note for deal ${dealId}`); return []; }
+      throw invError;
+    }
+    if (!invoices?.length) return [];
+    const [{ data: deal, error: dErr }, { data: txs, error: tErr }, { data: ledger, error: lErr }, { data: milestones, error: mErr }] = await Promise.all([
+      admin.from("deals").select("id,status").eq("id", dealId).maybeSingle(),
+      admin.from("deal_transactions").select("id,kind,status,milestone_id,idempotency_key,release_part").eq("deal_id", dealId),
+      admin.from("ledger_entries").select("account,debit,credit,currency,transaction_id").eq("deal_id", dealId).in("account", ["insight_fee_revenue", "vat_payable"]),
+      admin.from("deal_milestones").select("id,status").eq("deal_id", dealId),
+    ]);
+    for (const e of [dErr, tErr, lErr, mErr]) if (e) throw e;
+    if (!deal) return [];
+    const all = (txs ?? []) as any[];
+    const isFinal = (milestoneId: string | null) => milestoneId == null
+      ? CLOSED_DEAL.includes(deal.status) && !all.some((t) => OPEN_TX.includes(t.status))
+      : ["released", "refunded"].includes((milestones ?? []).find((m: any) => m.id === milestoneId)?.status) && !all.some((t) => t.milestone_id === milestoneId && OPEN_TX.includes(t.status));
+    const { creditNotesDue, creditReasonFor } = await import("@/lib/fee-invoice");
+    const due = creditNotesDue({ invoices, ledger: ledger ?? [], transactions: all, isFinal, reason: creditReasonFor(all) });
+    for (const n of due) {
+      const { error } = await admin.from("tax_invoices").insert({
+        deal_id: dealId, milestone_id: n.milestoneId, invoice_number: n.number, credit_note_of: n.originalId,
+        fee: n.fee, vat_rate: n.vatRate, vat: n.vat, total: n.total, currency: n.currency,
+        lines: [{ party: n.party, fee: n.fee, vat_rate: n.vatRate, vat: n.vat, currency: n.currency, credit_note_of: n.originalNumber, reason: n.reason }],
+      });
+      if (error && String(error.code) !== "23505") {
+        if (schemaMissing(error)) { console.warn(`[credit-notes] migration 0046_fee_credit_notes is not applied; credit note ${n.number} not issued`); return []; }
+        throw error;
+      }
+      if (!error) await admin.from("deal_events").insert({
+        deal_id: dealId, actor_id: null,
+        title: `Credit note ${n.number} issued for invoice ${n.originalNumber}`,
+        note: `${n.party === "buyer" ? "Paying party" : "Receiving party"} · fee ${formatMoney(n.fee, n.currency)} · VAT ${formatMoney(n.vat, n.currency)} · total ${formatMoney(n.total, n.currency)}`,
+      });
+    }
+    return due;
+  } catch (e) {
+    console.error(`[credit-notes] deal ${dealId}: ${e instanceof Error ? e.message : String(e)}`);
+    return [];
+  }
+}
+
+/** A fee refund (FEE_ON_CANCELLATION = "refunded"): its idempotency key carries -FEEREFUND-. */
+export function isFeeRefund(tx: { kind: string; idempotency_key?: string | null }) {
+  return tx.kind === "refund" && String(tx.idempotency_key ?? "").includes("-FEEREFUND-");
+}
+
 /** Ledger rows (balanced per currency) and the tax invoice, from the same locked quote numbers. */
 async function writeLedgerAndInvoice(admin: any, tx: any, ref: string) {
   const pricing = tx.kind === "refund" ? null : await lockedPricing(admin, tx.deal_id);
   let rows: { account: string; debit: number; credit: number; currency: string }[];
-  if (tx.kind === "funding" && pricing) {
+  if (isFeeRefund(tx)) {
+    // The Insight fee and its VAT go back to the buyer in the pay-in currency they were collected in.
+    const { feeRefundLedger } = await import("@/lib/fees");
+    rows = feeRefundLedger(Number(tx.fee), roundMoney(Number(tx.amount) - Number(tx.fee), tx.currency), tx.currency);
+  } else if (tx.kind === "funding" && pricing) {
     rows = fundingLedger(pricing.breakdown, pricing.payIn);
     await issueFundingInvoice(admin, tx.deal_id, null, pricing.breakdown, pricing.payIn);
   } else if (tx.kind === "release" && pricing) {
@@ -180,6 +252,8 @@ export async function settleTransactionCore(admin: any, notify: any, data: Settl
   if (!auctionDeal && newStatus && newStatus !== "in_progress" && deal) {
     await writeLedgerAndInvoice(admin, tx, ref);
   }
+  // Fee kept lower than invoiced (dispute decision, full refund, refunded fee): issue the credit notes.
+  if (data.outcome === "succeeded" && !auctionDeal && deal && tx.kind !== "funding") await issueDueCreditNotes(admin, tx.deal_id);
 
   const kindLabel =
     tx.release_part === "retention" ? "Retention payout" : tx.milestone_id ? (tx.kind === "release" ? "Milestone payout" : "Milestone refund")

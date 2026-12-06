@@ -216,6 +216,18 @@ export function releaseLedger(b: FeeBreakdown): LedgerRow[] {
   ].filter((r) => r.debit !== 0 || r.credit !== 0);
 }
 
+/**
+ * Refund of the Insight fee and its VAT to the buyer (fee-on-cancellation policy "refunded"), in the pay-in currency
+ * the fee was collected in: reverses insight_fee_revenue and vat_payable; the buyer is owed both.
+ */
+export function feeRefundLedger(fee: number, vat: number, currency: string): LedgerRow[] {
+  return [
+    { account: "insight_fee_revenue", debit: fee, credit: 0, currency },
+    { account: "vat_payable", debit: vat, credit: 0, currency },
+    { account: "buyer_refund_payable", debit: 0, credit: roundMoney(fee + vat, currency), currency },
+  ].filter((r) => r.debit !== 0 || r.credit !== 0);
+}
+
 /** Debit minus credit per currency; every value must be 0 for a balanced deal. */
 export function ledgerBalance(rows: LedgerRow[]) {
   const out: Record<string, number> = {};

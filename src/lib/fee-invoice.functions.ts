@@ -55,7 +55,7 @@ export const getFeeInvoices = createServerFn({ method: "GET" }).middleware([requ
     };
   });
 
-export type MyFeeInvoice = { ref: string; title: string; number: string; issuedAt: string; currency: string; total: number; vatRate: number; kind: FeeInvoice["kind"] };
+export type MyFeeInvoice = { ref: string; title: string; number: string; issuedAt: string; currency: string; total: number; vatRate: number; kind: FeeInvoice["kind"]; creditNoteOf: string | null };
 
 /** Every Insight fee invoice addressed to the signed-in customer, newest first. */
 export const listMyFeeInvoices = createServerFn({ method: "GET" }).middleware([requireSupabaseAuth])
@@ -79,7 +79,7 @@ export const listMyFeeInvoices = createServerFn({ method: "GET" }).middleware([r
     for (const d of deals) {
       const side = d.buyer_id === uid ? "buyer" : "supplier";
       const mine = splitFeeInvoices((rows.data ?? []).filter((r: any) => r.deal_id === d.id) as StoredInvoice[], { buyer: me, supplier: me }).filter((i) => i.party === side);
-      for (const i of mine) out.push({ ref: d.ref, title: d.title, number: i.number, issuedAt: i.issuedAt, currency: i.currency, total: i.total, vatRate: i.vatRate, kind: i.kind });
+      for (const i of mine) out.push({ ref: d.ref, title: d.title, number: i.number, issuedAt: i.issuedAt, currency: i.currency, total: i.total, vatRate: i.vatRate, kind: i.kind, creditNoteOf: i.creditNoteOf });
     }
     return out.sort((a, z) => z.issuedAt.localeCompare(a.issuedAt));
   });

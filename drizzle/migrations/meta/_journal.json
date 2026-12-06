@@ -239,6 +239,13 @@
       "when": 1796518163564,
       "tag": "0045_seed_auction_fee_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796518223564,
+      "tag": "0046_fee_credit_notes",
+      "breakpoints": true
     }
   ]
 }
