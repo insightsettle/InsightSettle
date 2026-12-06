@@ -15,7 +15,10 @@ export type FinanceTransaction = { id:string; deal_id:string; deal_ref:string; b
 export type FinanceRecord = { id:string;actor_id:string;kind:string;subject_id:string;payload:any;reason:string;created_at:string };
 async function checked(query: PromiseLike<any>) { const r = await query; if (r.error) throw new Error(r.error.message); return r.data; }
 async function staff(context:any, capability:'read'|'finance'|'admin'='read') { const { requireStaffAccess } = await import('./staff-auth.server'); return requireStaffAccess(context,capability); }
+const PROPOSAL_KINDS=new Set(['provider_proposal','routing_proposal','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal']);
 async function append(db:any, context:any, kind:string, subject:string, payload:any, why:string, key:string) {
+  // Every proposal path goes through here: a proposer's staff access must be at least 24 hours old.
+  if(PROPOSAL_KINDS.has(kind)){ const { assertEstablishedProposer } = await import('./approver-independence.server'); await assertEstablishedProposer(db,context.userId); }
   return checked(db.rpc('finance_append_record',{_actor:context.userId,_kind:kind,_subject:subject,_payload:payload,_reason:why,_key:key}));
 }
 export const financeList = createServerFn({method:'GET'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({query:z.string().max(100).default(''),currency:z.string().default(''),provider:z.string().default(''),status:z.string().default(''),from:z.string().datetime(),to:z.string().datetime(),page:z.number().int().min(0).default(0)}).parse(i)).handler(async({context,data})=>{

@@ -150,6 +150,8 @@ export const resolveDisputeCase = createServerFn({ method: "POST" })
       await assertIndependentApprover(db, dispute.proposed_by, context.userId, dispute.proposed_at);
     }
     if (step.kind === "propose") {
+      const { assertEstablishedProposer } = await import("@/lib/approver-independence.server");
+      await assertEstablishedProposer(db, context.userId);
       const now = new Date().toISOString();
       const { error: pErr } = await db.from("disputes").update({
         proposed_outcome: data.outcome, proposed_buyer_percent: step.pct, proposed_note: data.note, proposed_by: context.userId,
