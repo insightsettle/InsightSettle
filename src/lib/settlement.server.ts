@@ -253,14 +253,35 @@ export async function confirmVerifiedTestPayment(admin: any, notify: any, transa
   return n;
 }
 
-/** Sweeps simulated transactions left processing (e.g. created by the auto-release job). */
+/**
+ * Sweeps simulated transactions left processing (e.g. created by the auto-release job).
+ * A funding row that belongs to a sandbox card payment (a provider payment exists for its quote or its id) is skipped:
+ * the card payment's own retry confirms it with test-mode labels, never as "simulated".
+ */
 export async function sweepSimulatedTransactions(admin: any, notify: any) {
   const { data } = await admin
     .from("deal_transactions")
-    .select("id")
+    .select("id, kind, fx_quote_id")
     .eq("provider", "manual")
     .in("status", ["pending", "processing"])
     .lt("created_at", new Date(Date.now() - 10_000).toISOString())
     .limit(20);
-  return simulateProviderConfirm(admin, notify, (data ?? []).map((r: any) => r.id), 0);
+  const rows = (data ?? []) as { id: string; kind: string; fx_quote_id: string | null }[];
+  const funding = rows.filter((r) => r.kind === "funding");
+  let card = new Set<string>();
+  if (funding.length) {
+    const quoteIds = funding.map((r) => r.fx_quote_id).filter((q): q is string => !!q);
+    const [byQuote, byTx] = await Promise.all([
+      quoteIds.length ? admin.from("provider_payments").select("fx_quote_id").in("fx_quote_id", quoteIds) : { data: [], error: null },
+      admin.from("provider_payments").select("transaction_id").in("transaction_id", funding.map((r) => r.id)),
+    ]);
+    // If the check cannot be made, confirm no funding rows this round rather than risk a wrong label.
+    if (byQuote.error || byTx.error) card = new Set(funding.map((r) => r.id));
+    else {
+      const quotes = new Set((byQuote.data ?? []).map((p: any) => p.fx_quote_id));
+      const txs = new Set((byTx.data ?? []).map((p: any) => p.transaction_id));
+      card = new Set(funding.filter((r) => (r.fx_quote_id && quotes.has(r.fx_quote_id)) || txs.has(r.id)).map((r) => r.id));
+    }
+  }
+  return simulateProviderConfirm(admin, notify, rows.filter((r) => !card.has(r.id)).map((r) => r.id), 0);
 }

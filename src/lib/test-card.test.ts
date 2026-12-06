@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmVerifiedTestPayment, simulateProviderConfirm, SIMULATED_CONFIRMATION } from "./settlement.server";
+import { confirmVerifiedTestPayment, simulateProviderConfirm, SIMULATED_CONFIRMATION, sweepSimulatedTransactions } from "./settlement.server";
 import { isTestCardRef, neutralOperationalStatus, TEST_CARD_REF_PREFIX } from "./test-card";
 
 // Minimal in-memory Data API substitute (same shape as settlement.test.ts).
@@ -63,5 +63,26 @@ describe("verified sandbox card payment labels (D-68, not simulated)", () => {
     expect(neutralOperationalStatus(row(null)).operational_status).toBe("captured_simulated");
     expect(neutralOperationalStatus(row("CARD-TEST-ABCDEF12", "processing")).operational_status).toBe("processing");
     expect(isTestCardRef("CARD-TEST-1")).toBe(true); expect(isTestCardRef(undefined)).toBe(false);
+  });
+});
+
+describe("simulation sweep never labels a card payment as simulated (QA bug 6)", () => {
+  it("skips funding rows whose quote or id belongs to a provider card payment, and still confirms simulated ones", async () => {
+    const card = "11111111-0000-4000-8000-000000000001", sim = "22222222-0000-4000-8000-000000000002", applied = "33333333-0000-4000-8000-000000000003";
+    const tables: Record<string, any[]> = {
+      deals: [{ id: "d1", ref: "DL-1", status: "pending_funding" }, { id: "d2", ref: "DL-2", status: "pending_funding" }, { id: "d3", ref: "DL-3", status: "pending_funding" }],
+      deal_transactions: [
+        { id: card, deal_id: "d1", kind: "funding", status: "processing", amount: 100, currency: "SAR", provider: "manual", fx_quote_id: "q-card" },
+        { id: sim, deal_id: "d2", kind: "funding", status: "processing", amount: 100, currency: "SAR", provider: "manual", fx_quote_id: "q-sim" },
+        { id: applied, deal_id: "d3", kind: "funding", status: "processing", amount: 100, currency: "SAR", provider: "manual", fx_quote_id: null },
+      ],
+      provider_payments: [{ fx_quote_id: "q-card", status: "applying", transaction_id: null }, { fx_quote_id: "q-other", status: "applied", transaction_id: applied }],
+    };
+    const notify = { notifyDealParties: async () => {} };
+    expect(await sweepSimulatedTransactions(database(tables), notify)).toBe(1);
+    const byId = Object.fromEntries(tables["deal_transactions"]!.map((t) => [t.id, t]));
+    expect(byId[sim]).toMatchObject({ status: "succeeded", provider_ref: "SIM-22222222" });
+    expect(byId[card]).toMatchObject({ status: "processing" }); expect(byId[card].provider_ref).toBeUndefined();
+    expect(byId[applied]).toMatchObject({ status: "processing" });
   });
 });
