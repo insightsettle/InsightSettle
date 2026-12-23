@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetOverlay, SheetPortal } from "@/components/ui/sheet";
 import {
   autoShowDecision,
+  canUseStorage,
   currentDevice,
   currentStandalone,
   dismiss,
@@ -422,6 +423,7 @@ export function InstallAppPrompt({
       standalone: currentStandalone(),
       userId,
       isStaff,
+      storageAvailable: canUseStorage(),
       pathname,
       welcomePending: !welcomeSeen(),
       state: readState(userId),

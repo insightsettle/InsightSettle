@@ -180,7 +180,7 @@ export function storageKey(userId: string) {
   return `${STORAGE_PREFIX}${userId}`;
 }
 
-type StorageLike = Pick<Storage, "getItem" | "setItem">;
+type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 function browserStorage(): StorageLike | null {
   try {
@@ -201,9 +201,14 @@ export function readState(
   storage: StorageLike | null = browserStorage(),
 ): InstallPromptState | null {
   if (!storage || !userId) return null;
+  let raw: string | null;
   try {
-    const raw = storage.getItem(storageKey(userId));
-    if (raw == null) return null;
+    raw = storage.getItem(storageKey(userId));
+  } catch {
+    return null; // unreadable storage: canUseStorage() keeps the popup closed
+  }
+  if (raw == null) return null;
+  try {
     const parsed = JSON.parse(raw) as Partial<InstallPromptState> | null;
     if (!parsed || typeof parsed !== "object") return emptyState();
     return {
@@ -216,6 +221,19 @@ export function readState(
     };
   } catch {
     return emptyState();
+  }
+}
+
+/** False in Safari private mode, with storage blocked or full: the popup then never opens by itself (it could not remember «تم»). */
+export function canUseStorage(storage: StorageLike | null = browserStorage()): boolean {
+  if (!storage) return false;
+  try {
+    const probe = `${STORAGE_PREFIX}probe`;
+    storage.setItem(probe, "1");
+    storage.removeItem(probe);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -255,6 +273,8 @@ export type AutoShowInput = {
   standalone: boolean;
   userId: string | null | undefined;
   isStaff: boolean;
+  /** localStorage works (see canUseStorage). */
+  storageAvailable: boolean;
   pathname: string;
   /** The first-sign-in welcome story is still due (the home page is about to open it). */
   welcomePending: boolean;
@@ -272,6 +292,7 @@ export type AutoShowReason =
   | "staff"
   | "route"
   | "welcome-pending"
+  | "no-storage"
   | "dismissed"
   | "snoozed"
   | "snooze-limit";
@@ -282,17 +303,29 @@ export type AutoShowReason =
  *  - nothing stored yet → first sign-in/registration on this device → show;
  *  - shown before but never answered (page closed) → show again;
  *  - «لاحقاً» → wait 7 days; after the third «لاحقاً» it never opens by itself again;
- *  - «تم» / Don't show again or installed → never again.
+ *  - «تم» / Don't show again or installed → never again;
+ *  - storage blocked (private mode) → never by itself, since a dismissal could not be remembered.
  * The account-menu entry opens the instructions on demand regardless of this state.
  */
 export function autoShowDecision(input: AutoShowInput): { show: boolean; reason: AutoShowReason } {
-  const { device, standalone, userId, isStaff, pathname, welcomePending, state, now } = input;
+  const {
+    device,
+    standalone,
+    userId,
+    isStaff,
+    storageAvailable,
+    pathname,
+    welcomePending,
+    state,
+    now,
+  } = input;
   if (!device.mobile || device.variant === "desktop") return { show: false, reason: "desktop" };
   if (standalone) return { show: false, reason: "installed" };
   if (!userId) return { show: false, reason: "signed-out" };
   if (isStaff) return { show: false, reason: "staff" };
   if (!routeAllowsAutoPrompt(pathname)) return { show: false, reason: "route" };
   if (welcomePending) return { show: false, reason: "welcome-pending" };
+  if (!storageAvailable) return { show: false, reason: "no-storage" };
   if (!state) return { show: true, reason: "show-first-time" };
   if (state.dismissed) return { show: false, reason: "dismissed" };
   if (state.snoozeCount >= MAX_SNOOZES) return { show: false, reason: "snooze-limit" };
