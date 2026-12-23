@@ -453,3 +453,42 @@ New: `sec-money-races.test.ts` (PGlite + real PostgreSQL sessions when `RELEASE_
 
 ### Not fixed here (listed for follow-up)
 F-17 antivirus scanning and server-side content sniffing; F-18 DNS-resolution check for partner webhooks; F-22 CAPTCHA and IP rate limits on public forms; F-24 longer deal references; F-25 credential AAD and key versioning; F-26 contracted FX source; F-27 `.env` is tracked (publishable values only; untracking it could break the Lovable build) and `main.dart.js` is committed; F-28 journal reconciliation for the older untracked migrations; column encryption of `id_number` / `iban`.
+
+## Install Insight on the phone — temporary home-screen web app (23 Dec 2026, branch `feat/add-to-home-screen`)
+
+Founder request: until the native iOS app exists, customers can add the site to their home screen so it opens like an app. **Temporary**: remove the popup and the menu entry (keep the manifest and icons) when the iOS app ships. Presentation only: no database writes, no migrations, no money, auth or AML change.
+
+### What was added
+| Item | Details |
+|---|---|
+| Manifest | `public/manifest.webmanifest`: name/short_name «Insight», `start_url` `/dashboard` (signed out → existing redirect to `/auth`), `scope` `/`, `display: standalone`, `theme_color` `#0C2A22` (brand-strong, matches the app's top strip), `background_color` `#F6FAF8` (background token), `lang: ar`, `dir: auto` (the app still switches language and direction at runtime). Icons: existing `brand/icon-192.png` and `icon-512.png` (`any`) plus maskable 192/512 generated with ImageMagick from the existing `brand/insight-mark.png` (no new logo). |
+| Head tags (`__root.tsx`) | `<link rel="manifest">`, opaque 180×180 `apple-touch-icon` (`brand/app/apple-touch-icon-180.png`, made from the existing `icon-512.png`; iOS paints transparent corners black, the old icon had them), `apple-mobile-web-app-capable`, `mobile-web-app-capable`, `apple-mobile-web-app-title` «Insight», `apple-mobile-web-app-status-bar-style: default` (content always starts below the status bar on every page), `viewport-fit=cover`. All new icons together: 5.3 KB. |
+| Popup `InstallAppPrompt` | Radix bottom sheet in the customer shell (focus trap, Esc, aria title/description, RTL), bilingual, brand fonts. Variants: iOS Safari (inline Share icon → «إضافة إلى الشاشة الرئيسية» → «إضافة», arrow to the bottom bar on iPhone / top on iPad), Chrome on iOS (same flow from Chrome's Share button, Safari fallback line), Edge/Firefox/other iOS («افتح الموقع في Safari ثم…» + copy link), in-app browsers (Instagram, Snapchat, WhatsApp, X, TikTok, LinkedIn, Facebook, unnamed webviews: open in Safari/Chrome first + copy link), Android Chrome («تثبيت» button calling `prompt()` when Chrome fired `beforeinstallprompt`, otherwise menu ⋮ → «تثبيت التطبيق» / «إضافة إلى الشاشة الرئيسية»), other Android browsers (menu steps). |
+| Account menu | «تثبيت التطبيق على الجوال» above Settings in the customer menu; phones/tablets only, hidden when running installed; opens the same instructions on demand (single «تم» button). |
+| Standalone polish | `env(safe-area-inset-*)` now active: app top strip, auth and public headers clear the status bar; the floating phone tab bar sits above the home indicator; body side padding for landscape notches. In the installed app a plain click on a link to another site opens the browser instead of replacing the app window (`startStandaloneLinkHandling`). |
+
+### When the popup opens by itself (`autoShowDecision`, `src/lib/install-app.ts`)
+All must hold: phone or tablet (iPadOS "desktop site" detected by touch points) · not already installed (`display-mode: standalone/fullscreen/minimal-ui`, `navigator.standalone`, TWA referrer) · signed-in customer (never staff; the console never mounts it) · on `/dashboard`, 1.5 s after landing (so the welcome story or a saved invitation link takes over first) and not while the welcome story is still due · localStorage works · per-user state on this device allows it:
+- nothing stored for this user on this device → first registration/sign-in here → show;
+- shown but never answered (page closed) → show again next visit;
+- «لاحقاً», Close (X), Esc or tapping outside → 7-day snooze; after the 3rd snooze it never opens by itself again;
+- «تم» / "Don't show again", or installed via the Install button / `appinstalled` → never again.
+Never over checkout/payment (`/pay`, `/checkout`), KYC upload (`/verification`), `/auth/*`, MFA (MfaGate renders before the shell), `/welcome`, `/invite`, `/d`, or the staff console. State key: `insight.install-app.v1.<user id>` (localStorage, every access in try/catch). No profile or notification field exists for this, so nothing is stored server-side.
+
+### No service worker (deliberate)
+Chrome's current installability criteria (web.dev "What does it take to be installable?", updated Sep 2024) need HTTPS, a manifest with name, 192/512 icons, `start_url` and `display`, plus some user engagement (a tap and about 30 s on the page). No service worker is required, and install from Chrome's menu has worked without one since Chrome 108. So none was added and nothing is cached: money, deal and account pages are always fetched live. If a future Chrome needs one again for the Install button, the menu path still works. Any service worker added later must be network-only pass-through and must never cache authenticated responses.
+
+### Limitations
+- **iOS has no programmatic install.** Safari offers no install prompt or API, so the popup can only explain the steps. Since iOS 26, Safari's default compact layout hides Share behind «•••»; the first step says so.
+- **iOS keeps separate storage for the home-screen app.** It does not share cookies or localStorage with Safari, so **the user may need to sign in once inside the installed app**. The popup says so. Language choice, welcome story and member inactivity timer also start fresh there. On Android the installed app shares Chrome's storage.
+- Chrome on iOS (16.4+) adds to the Home Screen from its own Share menu (Chrome release, July 2023). Edge and Firefox on iOS are not confirmed, so they get «افتح الموقع في Safari ثم…».
+- `beforeinstallprompt` exists only in Chromium browsers on Android (Chrome, Edge, Samsung). It is captured at app start and Chrome's own mini-infobar is suppressed in favour of the popup's button. Without it the menu steps are shown.
+- State is per browser and device. Clearing site data resets it, and existing customers see the popup once on each phone at their next visit to the home page. In Safari private mode the popup never opens by itself (it could not remember «تم»); the menu entry still works.
+- No push notifications and no offline mode (nothing is promised in the copy).
+- Card payments with 3-D Secure inside the installed app leave the app's scope during the bank step. This is not tested on a real device; if it misbehaves, pay from Safari or Chrome. Payment code is unchanged.
+
+### Verification
+- Tests: `src/lib/install-app.test.ts` (34) + `src/components/site/InstallAppPrompt.test.tsx` (8, server render of iOS ar/en, Chrome iOS, Edge/Firefox iOS, in-app, Android with and without the Install button, menu mode). Full suite: **724 passed, 14 skipped** (83 files + 1 skipped; main had 682 passed). `tsc --noEmit` clean.
+- `vite build` OK. `.output/public` contains the manifest (`application/manifest+json`) and all icons. The SSR bundle contains the head tags.
+- Screenshots (`screens/`, not committed): the real `InstallAppPrompt` in a temporary harness with fictional data, at iPhone 390×844 and Android 412×915, Arabic and English, using Playwright with mobile user agents. The same run checked focus inside the sheet, Tab trapped, aria-labelledby, Esc stored as one snooze, no reopen during the snooze or after «تم», and never on desktop. A real signed-in dashboard on a physical phone is **not** verified (no test sign-in available).
+- Manual check on devices: sign in on an iPhone in Safari, land on Home, and the sheet appears after about 1.5 s. Follow the steps, open the home-screen icon, sign in once and check the top strip and tab bar clear the notch and home indicator. On Android Chrome, after a tap and about 30 s on the site, the «تثبيت» button opens Chrome's install dialog.
