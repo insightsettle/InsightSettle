@@ -14,45 +14,386 @@ export type Database = {
   }
   public: {
     Tables: {
-      ad_media_jobs: {
+      aml_alerts: {
         Row: {
-          created_at: string | null
-          error: string | null
+          case_id: string | null
+          created_at: string
+          deal_id: string | null
+          dedupe_key: string
+          details: NonNullable<Json>
           id: string
-          model: string
-          name: string
-          path: string | null
-          prompt: string
-          ref_names: string[]
+          rule_code: string
+          severity: string
           status: string
-          updated_at: string | null
+          subject_user_id: string
+          updated_at: string
         }
         ComputedFields: never
         Insert: {
-          created_at?: string | null
-          error?: string | null
+          case_id?: string | null
+          created_at?: string
+          deal_id?: string | null
+          dedupe_key: string
+          details?: NonNullable<Json>
           id?: string
-          model?: string
-          name: string
-          path?: string | null
-          prompt: string
-          ref_names?: string[]
+          rule_code: string
+          severity: string
           status?: string
-          updated_at?: string | null
+          subject_user_id: string
+          updated_at?: string
         }
         Update: {
-          created_at?: string | null
-          error?: string | null
+          case_id?: string | null
+          created_at?: string
+          deal_id?: string | null
+          dedupe_key?: string
+          details?: NonNullable<Json>
           id?: string
-          model?: string
-          name?: string
-          path?: string | null
-          prompt?: string
-          ref_names?: string[]
+          rule_code?: string
+          severity?: string
           status?: string
-          updated_at?: string | null
+          subject_user_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "aml_alerts_case_id_fkey"
+            columns: ["case_id"]
+            isOneToOne: false
+            referencedRelation: "aml_cases"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      aml_case_files: {
+        Row: {
+          case_id: string
+          created_at: string
+          id: string
+          prepared_by: string
+          sha256: string
+          status: string
+          summary: NonNullable<Json>
+        }
+        ComputedFields: never
+        Insert: {
+          case_id: string
+          created_at?: string
+          id?: string
+          prepared_by: string
+          sha256: string
+          status?: string
+          summary?: NonNullable<Json>
+        }
+        Update: {
+          case_id?: string
+          created_at?: string
+          id?: string
+          prepared_by?: string
+          sha256?: string
+          status?: string
+          summary?: NonNullable<Json>
+        }
+        Relationships: [
+          {
+            foreignKeyName: "aml_case_files_case_id_fkey"
+            columns: ["case_id"]
+            isOneToOne: false
+            referencedRelation: "aml_cases"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      aml_case_notes: {
+        Row: {
+          author_id: string | null
+          body: string
+          case_id: string
+          created_at: string
+          id: string
+          kind: string
+          url: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          author_id?: string | null
+          body: string
+          case_id: string
+          created_at?: string
+          id?: string
+          kind: string
+          url?: string | null
+        }
+        Update: {
+          author_id?: string | null
+          body?: string
+          case_id?: string
+          created_at?: string
+          id?: string
+          kind?: string
+          url?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "aml_case_notes_case_id_fkey"
+            columns: ["case_id"]
+            isOneToOne: false
+            referencedRelation: "aml_cases"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      aml_cases: {
+        Row: {
+          assignee_id: string | null
+          closed_at: string | null
+          created_at: string
+          decided_at: string | null
+          decided_by: string | null
+          decision: string | null
+          decision_proposed_by: string | null
+          decision_reason: string | null
+          holds_money: boolean
+          id: string
+          opened_by: string | null
+          origin: string
+          proposal_version: number
+          proposed_at: string | null
+          proposed_by: string | null
+          proposed_decision: string | null
+          proposed_reason: string | null
+          proposed_refund_deal_ids: string[] | null
+          ref: string
+          refund_allowed: boolean
+          refund_deal_ids: string[]
+          status: string
+          subject_user_id: string
+          title: string
+          updated_at: string
+          aml_refund_only_deals: string[] | null
+        }
+        ComputedFields: "aml_refund_only_deals"
+        Insert: {
+          assignee_id?: string | null
+          closed_at?: string | null
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          decision?: string | null
+          decision_proposed_by?: string | null
+          decision_reason?: string | null
+          holds_money?: boolean
+          id?: string
+          opened_by?: string | null
+          origin: string
+          proposal_version?: number
+          proposed_at?: string | null
+          proposed_by?: string | null
+          proposed_decision?: string | null
+          proposed_reason?: string | null
+          proposed_refund_deal_ids?: string[] | null
+          ref?: string
+          refund_allowed?: boolean
+          refund_deal_ids?: string[]
+          status?: string
+          subject_user_id: string
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          assignee_id?: string | null
+          closed_at?: string | null
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          decision?: string | null
+          decision_proposed_by?: string | null
+          decision_reason?: string | null
+          holds_money?: boolean
+          id?: string
+          opened_by?: string | null
+          origin?: string
+          proposal_version?: number
+          proposed_at?: string | null
+          proposed_by?: string | null
+          proposed_decision?: string | null
+          proposed_reason?: string | null
+          proposed_refund_deal_ids?: string[] | null
+          ref?: string
+          refund_allowed?: boolean
+          refund_deal_ids?: string[]
+          status?: string
+          subject_user_id?: string
+          title?: string
+          updated_at?: string
         }
         Relationships: []
+      }
+      aml_list_entries: {
+        Row: {
+          active: boolean
+          aliases: string[]
+          category: string
+          country: string | null
+          created_at: string
+          date_of_birth: string | null
+          deactivated_at: string | null
+          id: string
+          list_code: string
+          name: string
+          name_normalized: string
+          reference: string | null
+          upload_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          active?: boolean
+          aliases?: string[]
+          category: string
+          country?: string | null
+          created_at?: string
+          date_of_birth?: string | null
+          deactivated_at?: string | null
+          id?: string
+          list_code: string
+          name: string
+          name_normalized?: string
+          reference?: string | null
+          upload_id?: string | null
+        }
+        Update: {
+          active?: boolean
+          aliases?: string[]
+          category?: string
+          country?: string | null
+          created_at?: string
+          date_of_birth?: string | null
+          deactivated_at?: string | null
+          id?: string
+          list_code?: string
+          name?: string
+          name_normalized?: string
+          reference?: string | null
+          upload_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "aml_list_entries_upload_id_fkey"
+            columns: ["upload_id"]
+            isOneToOne: false
+            referencedRelation: "aml_list_uploads"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      aml_list_uploads: {
+        Row: {
+          created_at: string
+          decided_at: string | null
+          decided_by: string | null
+          decision_note: string | null
+          file_name: string
+          id: string
+          list_code: string
+          mode: string
+          reason: string
+          replaced_count: number
+          row_count: number
+          sha256: string
+          status: string
+          uploaded_by: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          decision_note?: string | null
+          file_name: string
+          id?: string
+          list_code: string
+          mode?: string
+          reason: string
+          replaced_count?: number
+          row_count: number
+          sha256: string
+          status?: string
+          uploaded_by: string
+        }
+        Update: {
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          decision_note?: string | null
+          file_name?: string
+          id?: string
+          list_code?: string
+          mode?: string
+          reason?: string
+          replaced_count?: number
+          row_count?: number
+          sha256?: string
+          status?: string
+          uploaded_by?: string
+        }
+        Relationships: []
+      }
+      aml_screenings: {
+        Row: {
+          case_id: string | null
+          created_at: string
+          created_by: string | null
+          disposition: string | null
+          flags: NonNullable<Json>
+          id: string
+          matches: NonNullable<Json>
+          providers: NonNullable<Json>
+          result: string
+          subject_user_id: string
+          subjects: NonNullable<Json>
+          top_score: number
+          trigger: string
+        }
+        ComputedFields: never
+        Insert: {
+          case_id?: string | null
+          created_at?: string
+          created_by?: string | null
+          disposition?: string | null
+          flags?: NonNullable<Json>
+          id?: string
+          matches?: NonNullable<Json>
+          providers?: NonNullable<Json>
+          result: string
+          subject_user_id: string
+          subjects?: NonNullable<Json>
+          top_score?: number
+          trigger: string
+        }
+        Update: {
+          case_id?: string | null
+          created_at?: string
+          created_by?: string | null
+          disposition?: string | null
+          flags?: NonNullable<Json>
+          id?: string
+          matches?: NonNullable<Json>
+          providers?: NonNullable<Json>
+          result?: string
+          subject_user_id?: string
+          subjects?: NonNullable<Json>
+          top_score?: number
+          trigger?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "aml_screenings_case_id_fkey"
+            columns: ["case_id"]
+            isOneToOne: false
+            referencedRelation: "aml_cases"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       auction_fee_settings: {
         Row: {
@@ -225,6 +566,7 @@ export type Database = {
       audit_logs: {
         Row: {
           action: string
+          actor_source: string | null
           created_at: string
           entity: string
           entity_id: string | null
@@ -232,11 +574,13 @@ export type Database = {
           ip: string | null
           new_value: Json | null
           old_value: Json | null
+          user_agent: string | null
           user_id: string | null
         }
         ComputedFields: never
         Insert: {
           action: string
+          actor_source?: string | null
           created_at?: string
           entity: string
           entity_id?: string | null
@@ -244,10 +588,12 @@ export type Database = {
           ip?: string | null
           new_value?: Json | null
           old_value?: Json | null
+          user_agent?: string | null
           user_id?: string | null
         }
         Update: {
           action?: string
+          actor_source?: string | null
           created_at?: string
           entity?: string
           entity_id?: string | null
@@ -255,6 +601,7 @@ export type Database = {
           ip?: string | null
           new_value?: Json | null
           old_value?: Json | null
+          user_agent?: string | null
           user_id?: string | null
         }
         Relationships: []
@@ -1802,6 +2149,61 @@ export type Database = {
           },
         ]
       }
+      mfa_reset_requests: {
+        Row: {
+          completed_at: string | null
+          created_at: string
+          decided_at: string | null
+          decided_by: string | null
+          decision_note: string | null
+          factors_removed: number | null
+          id: string
+          proposed_by: string
+          reason: string
+          sessions_error: string | null
+          sessions_revoked_at: string | null
+          status: string
+          target_kind: string
+          target_user_id: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          completed_at?: string | null
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          decision_note?: string | null
+          factors_removed?: number | null
+          id?: string
+          proposed_by: string
+          reason: string
+          sessions_error?: string | null
+          sessions_revoked_at?: string | null
+          status?: string
+          target_kind?: string
+          target_user_id: string
+          updated_at?: string
+        }
+        Update: {
+          completed_at?: string | null
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          decision_note?: string | null
+          factors_removed?: number | null
+          id?: string
+          proposed_by?: string
+          reason?: string
+          sessions_error?: string | null
+          sessions_revoked_at?: string | null
+          status?: string
+          target_kind?: string
+          target_user_id?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       notifications: {
         Row: {
           body: string | null
@@ -2069,6 +2471,43 @@ export type Database = {
           },
         ]
       }
+      party_risk_ratings: {
+        Row: {
+          computed_at: string
+          edd_required: boolean
+          factors: NonNullable<Json>
+          id: string
+          last_screened_at: string | null
+          level: string
+          next_rescreen_at: string
+          score: number
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          computed_at?: string
+          edd_required?: boolean
+          factors?: NonNullable<Json>
+          id?: string
+          last_screened_at?: string | null
+          level: string
+          next_rescreen_at?: string
+          score: number
+          user_id: string
+        }
+        Update: {
+          computed_at?: string
+          edd_required?: boolean
+          factors?: NonNullable<Json>
+          id?: string
+          last_screened_at?: string | null
+          level?: string
+          next_rescreen_at?: string
+          score?: number
+          user_id?: string
+        }
+        Relationships: []
+      }
       payout_accounts: {
         Row: {
           account_name: string
@@ -2108,40 +2547,52 @@ export type Database = {
       }
       platform_settings: {
         Row: {
+          aml_rules: NonNullable<Json>
           auctions_enabled: boolean
           cross_provider_settlement: boolean
+          customer_mfa_release_threshold_sar: number | null
           id: boolean
           new_deals_enabled: boolean
           notice_active: boolean
           notice_ar: string
           notice_en: string
           notice_tone: string
+          record_retention_years: number
           routing_mode: string
+          staff_mfa_break_glass_until: string | null
           updated_at: string
         }
         ComputedFields: never
         Insert: {
+          aml_rules?: NonNullable<Json>
           auctions_enabled?: boolean
           cross_provider_settlement?: boolean
+          customer_mfa_release_threshold_sar?: number | null
           id?: boolean
           new_deals_enabled?: boolean
           notice_active?: boolean
           notice_ar?: string
           notice_en?: string
           notice_tone?: string
+          record_retention_years?: number
           routing_mode?: string
+          staff_mfa_break_glass_until?: string | null
           updated_at?: string
         }
         Update: {
+          aml_rules?: NonNullable<Json>
           auctions_enabled?: boolean
           cross_provider_settlement?: boolean
+          customer_mfa_release_threshold_sar?: number | null
           id?: boolean
           new_deals_enabled?: boolean
           notice_active?: boolean
           notice_ar?: string
           notice_en?: string
           notice_tone?: string
+          record_retention_years?: number
           routing_mode?: string
+          staff_mfa_break_glass_until?: string | null
           updated_at?: string
         }
         Relationships: []
@@ -2159,6 +2610,7 @@ export type Database = {
           id_number: string | null
           id_type: string | null
           nationality: string | null
+          nationality_code: string | null
           organises_auctions: boolean
           pdpl_consent_at: string | null
           phone: string | null
@@ -2180,6 +2632,7 @@ export type Database = {
           id_number?: string | null
           id_type?: string | null
           nationality?: string | null
+          nationality_code?: string | null
           organises_auctions?: boolean
           pdpl_consent_at?: string | null
           phone?: string | null
@@ -2200,6 +2653,7 @@ export type Database = {
           id_number?: string | null
           id_type?: string | null
           nationality?: string | null
+          nationality_code?: string | null
           organises_auctions?: boolean
           pdpl_consent_at?: string | null
           phone?: string | null
@@ -2349,6 +2803,69 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      sec_audit_secret: {
+        Row: {
+          id: boolean
+          pepper: string
+        }
+        ComputedFields: never
+        Insert: {
+          id?: boolean
+          pepper: string
+        }
+        Update: {
+          id?: boolean
+          pepper?: string
+        }
+        Relationships: []
+      }
+      sec_rate_limit_events: {
+        Row: {
+          bucket: string
+          created_at: string
+          id: number
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          bucket: string
+          created_at?: string
+          id?: number
+          user_id: string
+        }
+        Update: {
+          bucket?: string
+          created_at?: string
+          id?: number
+          user_id?: string
+        }
+        Relationships: []
+      }
+      sec_staff_sessions: {
+        Row: {
+          expired_at: string | null
+          first_seen: string
+          last_seen: string
+          session_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          expired_at?: string | null
+          first_seen?: string
+          last_seen?: string
+          session_id: string
+          user_id: string
+        }
+        Update: {
+          expired_at?: string | null
+          first_seen?: string
+          last_seen?: string
+          session_id?: string
+          user_id?: string
+        }
+        Relationships: []
       }
       support_requests: {
         Row: {
@@ -2687,6 +3204,122 @@ export type Database = {
         Args: { _decliner?: string; _lot: string }
         Returns: Json
       }
+      aml_cancel_pending_deal: {
+        Args: {
+          _actor: string
+          _deal: string
+          _note: string
+          _refund_key: string
+          _staff?: boolean
+        }
+        Returns: Json
+      }
+      aml_case_assign: {
+        Args: { _actor: string; _assignee: string; _case: string }
+        Returns: undefined
+      }
+      aml_case_create: {
+        Args: {
+          _actor: string
+          _origin: string
+          _subject: string
+          _title: string
+        }
+        Returns: string
+      }
+      aml_case_decide: {
+        Args: {
+          _actor: string
+          _approve: boolean
+          _case: string
+          _note: string
+          _version: number
+        }
+        Returns: Json
+      }
+      aml_case_propose: {
+        Args: {
+          _actor: string
+          _case: string
+          _decision: string
+          _reason: string
+        }
+        Returns: number
+      }
+      aml_case_refund_only_deals: { Args: { _case: string }; Returns: string[] }
+      aml_case_set_status: {
+        Args: {
+          _actor: string
+          _case: string
+          _reason: string
+          _status: string
+        }
+        Returns: undefined
+      }
+      aml_case_staff_check: { Args: { _actor: string }; Returns: undefined }
+      aml_case_touch: { Args: { _case: string }; Returns: undefined }
+      aml_deal_auto_release_blocked: {
+        Args: { _deal: string }
+        Returns: boolean
+      }
+      aml_deal_on_hold: { Args: { _deal: string }; Returns: boolean }
+      aml_decision_allowed: {
+        Args: {
+          _decision: string
+          c: Omit<
+            Database["public"]["Tables"]["aml_cases"]["Row"],
+            Database["public"]["Tables"]["aml_cases"]["ComputedFields"]
+          >
+        }
+        Returns: boolean
+      }
+      aml_install_state: { Args: Record<PropertyKey, never>; Returns: string }
+      aml_installed: { Args: Record<PropertyKey, never>; Returns: boolean }
+      aml_list_decide: {
+        Args: {
+          _actor: string
+          _approve: boolean
+          _note: string
+          _upload: string
+        }
+        Returns: Json
+      }
+      aml_list_stage: {
+        Args: {
+          _actor: string
+          _file_name: string
+          _list_code: string
+          _mode: string
+          _reason: string
+          _rows: Json
+          _sha256: string
+        }
+        Returns: string
+      }
+      aml_open_screening_case: {
+        Args: { _screening: string; _subject: string; _title: string }
+        Returns: string
+      }
+      aml_parties_due: {
+        Args: { _limit: number }
+        Returns: {
+          user_id: string
+        }[]
+      }
+      aml_party_confirmed: { Args: { _user: string }; Returns: boolean }
+      aml_party_frozen: { Args: { _user: string }; Returns: boolean }
+      aml_party_on_hold: { Args: { _user: string }; Returns: boolean }
+      aml_refund_frozen: { Args: { _deal: string }; Returns: boolean }
+      aml_refund_only_deals: {
+        Args: {
+          c: Omit<
+            Database["public"]["Tables"]["aml_cases"]["Row"],
+            Database["public"]["Tables"]["aml_cases"]["ComputedFields"]
+          >
+        }
+        Returns: string[]
+      }
+      aml_staff_reader: { Args: { _uid: string }; Returns: boolean }
       apply_cancellation_refund: {
         Args: {
           _actor: string
@@ -2706,6 +3339,7 @@ export type Database = {
         }
         Returns: Json
       }
+      apply_staff_aal2_policy: { Args: { _table: unknown }; Returns: undefined }
       auction_can_read_lot: { Args: { lid: string }; Returns: boolean }
       auction_is_organiser: { Args: { aid: string }; Returns: boolean }
       auction_is_verified_business: { Args: { uid: string }; Returns: boolean }
@@ -2760,6 +3394,20 @@ export type Database = {
         Returns: boolean
       }
       iban_is_valid: { Args: { _iban: string }; Returns: boolean }
+      mfa_is_staff: { Args: { _u: string }; Returns: boolean }
+      mfa_reset_decide: {
+        Args: {
+          _actor: string
+          _approve: boolean
+          _note: string
+          _request: string
+        }
+        Returns: Json
+      }
+      mfa_reset_propose: {
+        Args: { _actor: string; _reason: string; _target: string }
+        Returns: string
+      }
       partner_deal_snapshot: {
         Args: {
           d: Omit<
@@ -2777,6 +3425,20 @@ export type Database = {
         Args: { _actor: string; _bidders: Json; _lot: string }
         Returns: Json
       }
+      relationship_end: { Args: { _user: string }; Returns: string }
+      request_buyer_release: {
+        Args: {
+          _actor: string
+          _amount: number
+          _currency: string
+          _deal: string
+          _fee: number
+          _key: string
+          _note: string
+          _provider: string
+        }
+        Returns: Json
+      }
       reserve_auction_funding: {
         Args: {
           _buyer: string
@@ -2788,7 +3450,31 @@ export type Database = {
         Returns: string
       }
       reset_demo_data: { Args: { _actor: string }; Returns: Json }
+      retention_expired: { Args: { _users: string[] }; Returns: boolean }
+      retention_years: { Args: Record<PropertyKey, never>; Returns: number }
+      revoke_user_sessions: { Args: { _user: string }; Returns: number }
       run_auto_release: { Args: Record<PropertyKey, never>; Returns: number }
+      sec_audit_pepper: { Args: Record<PropertyKey, never>; Returns: string }
+      sec_cron_secret_to_vault: {
+        Args: { _secret_name?: string }
+        Returns: number
+      }
+      sec_has_delivery_evidence: { Args: { _deal: string }; Returns: boolean }
+      sec_mask_pii: { Args: { j: Json }; Returns: Json }
+      sec_pii_hash: { Args: { v: string }; Returns: string }
+      sec_rate_limit_hit: {
+        Args: {
+          _bucket: string
+          _limit: number
+          _user: string
+          _window_seconds: number
+        }
+        Returns: boolean
+      }
+      sec_staff_session_touch: {
+        Args: { _idle_seconds: number; _session: string; _user: string }
+        Returns: boolean
+      }
       staff_account_state: {
         Args: { _actor: string; _reason: string; _state: string; _user: string }
         Returns: undefined
@@ -2839,6 +3525,7 @@ export type Database = {
           id: string
         }[]
       }
+      staff_session_ok: { Args: Record<PropertyKey, never>; Returns: boolean }
       staff_set_level: {
         Args: {
           _actor: string
