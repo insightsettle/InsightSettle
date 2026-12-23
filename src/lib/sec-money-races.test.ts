@@ -233,6 +233,18 @@ function suite(name: string, connect: () => Promise<{ q: Q; close: () => Promise
       expect((await buyerRelease(q, other)).replayed).toBe(false);
     });
 
+    it("QA final L2: no automatic release on a frozen deal, from any job; people's releases are unaffected", async () => {
+      const id = await deal(q, "held");
+      await q(`UPDATE deals SET frozen = true WHERE id=$1`, [id]);
+      // milestone auto-release / retention job / auto-release run: no actor
+      await expect(q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency, milestone_id, release_part) VALUES ($1, 'release', 'processing', 10, 'SAR', $2, 'milestone')`, [id, crypto.randomUUID()]))
+        .rejects.toThrow(/on hold by Insight/);
+      await expect(q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency, release_part) VALUES ($1, 'release', 'processing', 10, 'SAR', 'retention')`, [id]))
+        .rejects.toThrow(/on hold by Insight/);
+      // a staff decision (actor set) is not blocked by this guard
+      await q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency, milestone_id, release_part, created_by) VALUES ($1, 'release', 'processing', 10, 'SAR', $2, 'milestone', $3)`, [id, crypto.randomUUID(), SELLER]);
+    });
+
     it("L1: a tracking value needs at least 6 letters or digits", async () => {
       const short = await deal(q, "delivered", { tracking: "x-1", shipped_at: new Date().toISOString() });
       await q(`SELECT run_auto_release()`);
@@ -312,6 +324,22 @@ const twoSession = (dbUrl: string) => describe("0054 two-session cancel vs fundi
     await a.unsafe("COMMIT"); a.release();
     expect(await insert).toMatch(/no longer open for payment/);
     expect((await q(`SELECT count(*)::int n FROM deal_transactions WHERE deal_id=$1 AND kind='funding'`, [id]))[0].n).toBe(0);
+  });
+
+  it("QA final L2: a freeze committed while the auto-release run waits for the deal row wins", async () => {
+    const id = await deal(q, "delivered", { tracking: "TRK-QA-777777", shipped_at: new Date().toISOString() });
+    // Only this deal is due (other deals from earlier tests may still be delivered with evidence).
+    await q(`UPDATE deals SET auto_release_at = NULL WHERE id <> $1`, [id]);
+    const a = await sql.reserve();
+    await a.unsafe("BEGIN");
+    await a.unsafe(`UPDATE deals SET frozen = true WHERE id = $1`, [id]); // staff_operational_update('freeze') holds the row
+    let settled = false;
+    const run = q(`SELECT run_auto_release() AS n`).then((r) => r[0].n as number).finally(() => { settled = true; });
+    await pause(300);
+    expect(settled).toBe(false); // the run waits for the deal row lock
+    await a.unsafe("COMMIT"); a.release();
+    expect(await run).toBe(0);
+    expect(await releases(q, id)).toBe(0);
   });
 
   it("c3: two cancels at once: one cancels with one refund, the other is refused", async () => {

@@ -445,5 +445,11 @@ New: `sec-money-races.test.ts` (PGlite + real PostgreSQL sessions when `RELEASE_
 | AML names | Optional tightening done: an article-stripped form is compared only against an article-less token, both with 4+ letters, and counts only as an exact stem (similarity ≥ 0.97, or the same consonant skeleton across scripts). Alotaibi = Al-Otaibi, Aleksandr ≈ Alexander and Aliyev ≈ Aliev still match; Almeida ≈ Medina and Alfonso ≈ Fonseca no longer match through the article. An identical stem (Alford = Ford) still matches, like Elmira ≈ Mira. The pre-filter mirrors the rule: QA4 differential 0 differences (7,200 subjects, 8,013 name matches, 536 strong; 40 multi-subject calls; 30,000 near-threshold pairs). Calibration unchanged. |
 | zod 4 | The AML currency map uses `z.partialRecord` (zod 4 records with enum keys are exhaustive). |
 
+### Final QA (23 Dec 2026)
+| Item | Fix |
+|---|---|
+| L1 refused proposal shown as "needs migration" | Only a missing function (`PGRST202` / `42883`) or a `finance_records_kind_check` violation (`23514`) shows the migration notice; every other database refusal is shown as written (`proposalErrorMessage`). |
+| L2 auto-release after a freeze | `run_auto_release` re-checks `status = 'delivered' and not frozen and auto_release_enabled` under the deal row lock for every deal (auction deals too) and skips the deal otherwise. A new guard (`sec_guard_auto_release_frozen`, 0054) refuses any release without an actor (auto-release run, milestone auto-release, retention release) while the deal is frozen, reading the deal row FOR SHARE, so a freeze being committed wins. QA's two-session repro: `auto-release started=0`, no release. |
+
 ### Not fixed here (listed for follow-up)
 F-17 antivirus scanning and server-side content sniffing; F-18 DNS-resolution check for partner webhooks; F-22 CAPTCHA and IP rate limits on public forms; F-24 longer deal references; F-25 credential AAD and key versioning; F-26 contracted FX source; F-27 `.env` is tracked (publishable values only; untracking it could break the Lovable build) and `main.dart.js` is committed; F-28 journal reconciliation for the older untracked migrations; column encryption of `id_number` / `iban`.

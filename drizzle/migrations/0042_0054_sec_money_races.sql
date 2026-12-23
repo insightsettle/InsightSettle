@@ -156,11 +156,13 @@ begin
            and public.sec_has_delivery_evidence(deals.id)
   loop
     begin
+      -- Re-checked under the deal row lock (auctions included; create_auction_release locks the deal first too): a freeze
+      -- or an auto-release switch-off committed while this run waited wins, and the deal is skipped (QA final L2).
+      perform 1 from deals where id = r.id and status = 'delivered' and not frozen and auto_release_enabled for update;
+      if not found then continue; end if;
       if r.deal_type::text = 'auction' then
         perform public.create_auction_release(r.id);
       else
-        perform 1 from deals where id = r.id and status = 'delivered' for update;
-        if not found then continue; end if;
         tx := null;
         -- One key per attempt: a failed automatic release is retried on the next run (QA L2).
         select count(*) + 1 into attempt from deal_transactions
@@ -242,3 +244,22 @@ revoke execute on function public.sec_guard_release_vs_refund() from public, ano
 drop trigger if exists sec_guard_release_vs_refund on public.deal_transactions;
 create trigger sec_guard_release_vs_refund before insert on public.deal_transactions
   for each row execute function public.sec_guard_release_vs_refund();
+
+-- QA final L2: an automatic release (no actor: run_auto_release, the milestone auto-release and the retention release
+-- jobs, auction legs from the auto-release run) is refused while the deal is frozen. The deal row is read FOR SHARE, so a
+-- freeze still being committed is waited for and then wins. Releases by people (buyer, staff decisions) are unaffected.
+create or replace function public.sec_guard_auto_release_frozen()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare is_frozen boolean;
+begin
+  if new.kind <> 'release' or new.created_by is not null or new.status not in ('pending', 'processing', 'succeeded') then return new; end if;
+  select frozen into is_frozen from public.deals where id = new.deal_id for share;
+  if coalesce(is_frozen, false) then
+    raise exception 'Automatic release refused: this deal is on hold by Insight';
+  end if;
+  return new;
+end $$;
+revoke execute on function public.sec_guard_auto_release_frozen() from public, anon, authenticated;
+drop trigger if exists sec_guard_auto_release_frozen on public.deal_transactions;
+create trigger sec_guard_auto_release_frozen before insert on public.deal_transactions
+  for each row execute function public.sec_guard_auto_release_frozen();
