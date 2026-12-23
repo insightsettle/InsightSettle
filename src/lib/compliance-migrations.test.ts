@@ -281,7 +281,8 @@ describe("QA fixes on the AML database layer", () => {
     const ORG = "00000000-0000-4000-8000-0000000000e1";
     const [auction] = await q<{ id: string }>(`INSERT INTO deals(ref, status, deal_type, amount, currency, buyer_id, seller_id, auto_release_at) VALUES ('DL-AUC','delivered','auction',2000,'SAR',$1,$2, now() - interval '1 day') RETURNING id`, [BUYER, SELLER]);
     await q(`INSERT INTO deal_payout_splits(deal_id, beneficiary_id) VALUES ($1,$2)`, [auction!.id, ORG]);
-    const [plain] = await q<{ id: string }>(`INSERT INTO deals(ref, status, amount, currency, buyer_id, seller_id, auto_release_at) VALUES ('DL-PLAIN','delivered',500,'SAR',$1,$2, now() - interval '1 day') RETURNING id`, [BUYER, SELLER]);
+    // Fresh parties (BUYER has a confirmed match from an earlier test, which auto-release never pays).
+    const [plain] = await q<{ id: string }>(`INSERT INTO deals(ref, status, amount, currency, buyer_id, seller_id, auto_release_at) VALUES ('DL-PLAIN','delivered',500,'SAR',gen_random_uuid(),gen_random_uuid(), now() - interval '1 day') RETURNING id`);
     await screeningCase(ORG);
     await q(`SELECT run_auto_release()`);
     expect((await q(`SELECT count(*)::int AS n FROM deal_transactions WHERE deal_id=$1 AND kind='release'`, [auction!.id]))[0]).toEqual({ n: 0 });

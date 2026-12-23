@@ -39,8 +39,17 @@ CREATE POLICY mfa_reset_admin_read ON public.mfa_reset_requests FOR SELECT TO au
 DROP TRIGGER IF EXISTS audit_mfa_reset_requests ON public.mfa_reset_requests;
 CREATE TRIGGER audit_mfa_reset_requests AFTER INSERT OR UPDATE OR DELETE ON public.mfa_reset_requests FOR EACH ROW EXECUTE FUNCTION public.write_audit_log();
 
+-- Upgrade-safe over the first version of this file: add new columns and re-add the CHECK constraints by name.
 ALTER TABLE public.mfa_reset_requests ADD COLUMN IF NOT EXISTS target_kind text NOT NULL DEFAULT 'staff';
+ALTER TABLE public.mfa_reset_requests ADD COLUMN IF NOT EXISTS sessions_revoked_at timestamptz;
+ALTER TABLE public.mfa_reset_requests ADD COLUMN IF NOT EXISTS sessions_error text;
 ALTER TABLE public.mfa_reset_requests DROP CONSTRAINT IF EXISTS mfa_reset_not_self;
+ALTER TABLE public.mfa_reset_requests DROP CONSTRAINT IF EXISTS mfa_reset_requests_target_kind_check;
+ALTER TABLE public.mfa_reset_requests ADD CONSTRAINT mfa_reset_requests_target_kind_check CHECK (target_kind IN ('staff', 'customer'));
+ALTER TABLE public.mfa_reset_requests DROP CONSTRAINT IF EXISTS mfa_reset_four_eyes;
+ALTER TABLE public.mfa_reset_requests ADD CONSTRAINT mfa_reset_four_eyes CHECK (status <> 'approved' OR (decided_by IS NOT NULL AND decided_by <> proposed_by AND decided_by <> target_user_id));
+ALTER TABLE public.mfa_reset_requests DROP CONSTRAINT IF EXISTS mfa_reset_completed_only_approved;
+ALTER TABLE public.mfa_reset_requests ADD CONSTRAINT mfa_reset_completed_only_approved CHECK (completed_at IS NULL OR status = 'approved');
 
 CREATE OR REPLACE FUNCTION public.mfa_is_staff(_u uuid) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   SELECT public.has_role(_u, 'admin') OR public.has_role(_u, 'super_admin') OR public.has_role(_u, 'staff')
@@ -127,6 +136,26 @@ ALTER TABLE public.platform_settings ADD COLUMN IF NOT EXISTS record_retention_y
 -- Break-glass for staff two-step (with env STAFF_MFA_REQUIRED=off on the server): while this is in the future, the
 -- database also accepts staff sessions without aal2 (migration 0053). Set only from the database SQL editor; see STATUS.md.
 ALTER TABLE public.platform_settings ADD COLUMN IF NOT EXISTS staff_mfa_break_glass_until timestamptz;
+
+-- Break-glass guard: the window is at most 4 hours ahead, and every set or clear is written to audit_logs with the
+-- database role and the signed-in user (if any). Only admin-level staff pass during the window (migration 0053).
+CREATE OR REPLACE FUNCTION public.guard_staff_break_glass() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NEW.staff_mfa_break_glass_until IS NOT DISTINCT FROM OLD.staff_mfa_break_glass_until THEN RETURN NEW; END IF;
+  IF NEW.staff_mfa_break_glass_until IS NOT NULL AND NEW.staff_mfa_break_glass_until > now() + interval '4 hours' THEN
+    RAISE EXCEPTION 'Break-glass window can be at most 4 hours ahead';
+  END IF;
+  INSERT INTO public.audit_logs(user_id, action, entity, entity_id, old_value, new_value)
+  VALUES (auth.uid(), CASE WHEN NEW.staff_mfa_break_glass_until IS NULL OR NEW.staff_mfa_break_glass_until <= now() THEN 'STAFF_MFA_BREAK_GLASS_CLEAR' ELSE 'STAFF_MFA_BREAK_GLASS_SET' END,
+    'platform_settings', 'true', jsonb_build_object('until', OLD.staff_mfa_break_glass_until),
+    jsonb_build_object('until', NEW.staff_mfa_break_glass_until, 'db_role', session_user::text));
+  RETURN NEW;
+END $$;
+REVOKE EXECUTE ON FUNCTION public.guard_staff_break_glass() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS guard_staff_break_glass ON public.platform_settings;
+CREATE TRIGGER guard_staff_break_glass BEFORE UPDATE OF staff_mfa_break_glass_until ON public.platform_settings
+  FOR EACH ROW EXECUTE FUNCTION public.guard_staff_break_glass();
 
 -- Migration-safe: rows of a kind this list does not know (added outside these files) must not make the migration fail.
 -- Then the constraint is added NOT VALID (new rows checked, old rows kept) and the unknown kinds are reported.

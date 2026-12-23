@@ -25,7 +25,8 @@ export const COMPLIANCE_MIGRATIONS = [
   "0041_0053_staff_aal2_rls.sql",
 ];
 
-export async function complianceDb() {
+/** opts.round1: first apply the round-1 versions of 0050-0052 (fixtures from commit e215ba7) to test the upgrade path. */
+export async function complianceDb(opts: { round1?: boolean } = {}) {
   const db = new PGlite();
   await db.exec(`
     CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
@@ -95,6 +96,10 @@ export async function complianceDb() {
     ${autoRelease()}
     ${financeRecords()}
   `);
+  if (opts.round1) {
+    for (const m of COMPLIANCE_MIGRATIONS.slice(0, 2)) await db.exec(file(`../../../drizzle/migrations/${m}`));
+    for (const m of ["0038_0050_mfa_reset_and_compliance_settings.sql", "0039_0051_aml_screening_monitoring_cases.sql", "0040_0052_record_retention_guard.sql"]) await db.exec(file(`./round1/${m}`));
+  }
   for (const m of [...COMPLIANCE_MIGRATIONS, ...COMPLIANCE_MIGRATIONS]) await db.exec(file(`../../../drizzle/migrations/${m}`));
   const q = async <T = any>(text: string, params: unknown[] = []) => (await db.query<T>(text, params)).rows;
   return { db, q };
