@@ -134,6 +134,20 @@ export async function nextUnfundedMilestone(admin: any, dealId: string) {
   return index < 0 ? null : { milestone: ms[index], index, amounts: ms.map((m) => Number(m.amount)) };
 }
 
+/**
+ * Automatic releases never pay a deal with a party under an AML hold or with a confirmed match, even after lift_hold
+ * (a person then releases by hand). The database refuses such rows too (guard_money_during_aml_hold); this check skips
+ * them before any milestone update. Fails closed: if the check itself fails, the deal is skipped this run.
+ */
+export async function autoReleaseBlocked(admin: any, dealId: string): Promise<boolean> {
+  const { data, error } = await admin.rpc("aml_deal_auto_release_blocked", { _deal: dealId });
+  if (!error) return data === true;
+  const { isAmlNotInstalled } = await import("@/lib/aml.server");
+  if (isAmlNotInstalled(error)) return false; // AML migrations not applied yet: there are no AML holds.
+  console.error("auto-release AML check", dealId, error.message ?? error);
+  return true;
+}
+
 /** Hourly/10-minute job: milestone auto-release after inspection, and retention after the defects liability period. */
 export async function runMilestoneJobs(admin: any, notify: any) {
   const ids: string[] = [];
@@ -152,6 +166,7 @@ export async function runMilestoneJobs(admin: any, notify: any) {
     const { data: releases } = await admin.from("deal_transactions").select("id").eq("milestone_id", m.id)
       .eq("kind", "release").in("status", ["processing", "pending", "succeeded"]).limit(1);
     if (releases?.length) continue;
+    if (await autoReleaseBlocked(admin, deal.id)) continue;
     try {
       const tx = await createMilestoneRelease(admin, deal, m.id, null, "Automatic release after the inspection period");
       await admin.from("deal_milestones").update({ approved_at: now }).eq("id", m.id);
@@ -175,6 +190,7 @@ export async function runMilestoneJobs(admin: any, notify: any) {
     const ms = await listMilestones(admin, deal.id);
     const amount = roundMoney(ms.reduce((s, m) => s + (m.status === "released" ? Number(m.retention_amount) : 0), 0), deal.currency);
     if (amount <= 0) continue;
+    if (await autoReleaseBlocked(admin, deal.id)) continue;
     const { data: tx } = await admin
       .from("deal_transactions")
       .insert({

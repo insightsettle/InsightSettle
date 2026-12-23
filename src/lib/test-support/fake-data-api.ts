@@ -27,7 +27,7 @@ export function fakeDataApi(tables: Record<string, Row[]>, rpc: Record<string, (
           const row = { id: p["id"] ?? crypto.randomUUID(), created_at: new Date().toISOString(), ...p };
           rows.push(row); out.push(row);
         }
-        return { data: out, error: null };
+        return { data: single ? out[0] ?? null : out, error: null };
       }
       let found = rows.filter((r) => filters.every((f) => f(r)));
       if (op === "update") { for (const r of found) Object.assign(r, patch); return { data: found, error: null }; }
@@ -43,6 +43,7 @@ export function fakeDataApi(tables: Record<string, Row[]>, rpc: Record<string, (
       in: (c: string, v: unknown[]) => { filters.push((r) => v.includes(r[c])); return q; },
       gte: (c: string, v: string) => { filters.push((r) => String(r[c]) >= v); return q; },
       lt: (c: string, v: string) => { filters.push((r) => String(r[c]) < v); return q; },
+      lte: (c: string, v: string) => { filters.push((r) => r[c] != null && String(r[c]) <= v); return q; },
       is: (c: string, v: unknown) => { filters.push((r) => (r[c] ?? null) === v); return q; },
       or: () => q, order: () => q,
       limit: (n: number) => { limit = n; return q; },
