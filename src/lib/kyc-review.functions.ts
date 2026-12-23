@@ -21,16 +21,36 @@ export const staffListKycDocuments = createServerFn({ method: "GET" })
     return (data ?? []) as { id: string; user_id: string; doc_type: string; file_path: string; file_name: string; status: string; review_note: string | null; created_at: string }[];
   });
 
+/** Pure rule (tested): who may review, and when a reason is needed. */
+export function kycReviewCheck(input: { actorId: string; doc: { user_id: string; status: string; reviewed_by?: string | null }; status: "approved" | "rejected"; note: string }): string | null {
+  if (input.doc.user_id === input.actorId) return "You cannot review your own identity document.";
+  const reviewed = input.doc.status !== "pending" || !!input.doc.reviewed_by;
+  if (reviewed && input.doc.status === input.status) return "This document already has that review.";
+  if (reviewed && input.note.trim().length < 10) return "Changing an earlier review needs a reason of at least 10 characters.";
+  return null;
+}
+
 export const staffReviewKycDocument = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((i: unknown) => z.object({ id: z.string().uuid(), status: z.enum(["approved", "rejected"]), note: z.string().trim().max(1000) }).parse(i))
   .handler(async ({ context, data }) => {
     const db = await staff(context, "support");
-    const { data: doc, error: readError } = await db.from("kyc_documents").select("id, status").eq("id", data.id).maybeSingle();
+    const { data: doc, error: readError } = await db.from("kyc_documents").select("id, user_id, status, reviewed_by, review_note").eq("id", data.id).maybeSingle();
     if (readError) throw new Error(readError.message);
     if (!doc) throw new Error("Document not found.");
-    const { error } = await db.from("kyc_documents").update({ status: data.status, review_note: data.note || null, reviewed_by: context.userId, reviewed_at: new Date().toISOString() }).eq("id", data.id);
+    const refused = kycReviewCheck({ actorId: context.userId, doc, status: data.status, note: data.note });
+    if (refused) throw new Error(refused);
+    const reviewed = doc.status !== "pending" || !!doc.reviewed_by;
+    // Optimistic check: the row must still have the status this reviewer saw (no silent overwrite of a parallel review).
+    const { data: updated, error } = await db.from("kyc_documents").update({ status: data.status, review_note: data.note || null, reviewed_by: context.userId, reviewed_at: new Date().toISOString() })
+      .eq("id", data.id).eq("status", doc.status).select("id");
     if (error) throw new Error(error.message);
+    if (!updated?.length) throw new Error("The document changed while you were reviewing it. Reload and try again.");
+    if (reviewed) {
+      const { error: auditError } = await db.from("audit_logs").insert({ user_id: context.userId, action: "KYC_REVIEW_CHANGED", entity: "kyc_documents", entity_id: data.id,
+        old_value: { status: doc.status, reviewed_by: doc.reviewed_by }, new_value: { status: data.status, reason: data.note }, created_at: new Date().toISOString() });
+      if (auditError) throw new Error(auditError.message);
+    }
     return { ok: true };
   });
 

@@ -29,7 +29,7 @@ function SecurityConsole() {
   const name = (id: string) => q.data?.names[id] ?? id.slice(0, 8);
   const [email, setEmail] = useState("");
   const [customerReason, setCustomerReason] = useState("");
-  const statusLabel = (s: string, done: boolean) => s === "proposed" ? text("Waiting for a second admin", "بانتظار مدير ثانٍ") : s === "rejected" ? text("Declined", "مرفوض") : done ? text("Factor removed", "أُزيل عامل التحقق") : text("Approved, removal pending", "موافق عليه، الإزالة معلّقة");
+  const statusLabel = (s: string, done: boolean, revoked: boolean) => s === "proposed" ? text("Waiting for a second admin", "بانتظار مدير ثانٍ") : s === "rejected" ? text("Declined", "مرفوض") : done && revoked ? text("Factor removed, sessions ended", "أُزيل العامل وأُنهيت الجلسات") : done ? text("Approved, factor removed, sessions NOT revoked — retry", "موافق عليه، أُزيل العامل، لم تُنهَ الجلسات — أعد المحاولة") : text("Approved, removal pending", "موافق عليه، الإزالة معلّقة");
 
   return (
     <div data-no-localize className="mt-6 space-y-5">
@@ -70,7 +70,7 @@ function SecurityConsole() {
       <h3 className="text-lg font-semibold">{text("Reset requests", "طلبات إعادة الضبط")}</h3>
       <div className="space-y-3">
         {(q.data?.requests ?? []).map((r) => <Card key={r.id}><CardContent className="space-y-2 p-4 text-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold">{name(r.target_user_id)} · {r.target_kind === "customer" ? text("customer", "عميل") : text("staff", "فريق")}{r.proposed_by === r.target_user_id ? ` · ${text("asked for own reset", "طلب إعادة ضبط لنفسه")}` : ""}</span><span className="text-xs text-muted-foreground">{statusLabel(r.status, !!r.completed_at)}</span></div>
+          <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold">{name(r.target_user_id)} · {r.target_kind === "customer" ? text("customer", "عميل") : text("staff", "فريق")}{r.proposed_by === r.target_user_id ? ` · ${text("asked for own reset", "طلب إعادة ضبط لنفسه")}` : ""}</span><span className="text-xs text-muted-foreground">{statusLabel(r.status, !!r.completed_at, !!r.sessions_revoked_at)}</span></div>
           <p className="text-xs text-muted-foreground">{text("Proposed by", "اقترحه")} {name(r.proposed_by)} · <bdi dir="ltr">{r.created_at.slice(0, 16).replace("T", " ")}</bdi> · {r.reason}</p>
           {r.decided_by && <p className="text-xs text-muted-foreground">{text("Decided by", "قرّره")} {name(r.decided_by)}: {r.decision_note}</p>}
           {q.data?.isAdmin && r.status === "proposed" && r.proposed_by !== q.data?.actorId && r.target_user_id !== q.data?.actorId && <div className="flex flex-wrap gap-2">
@@ -79,7 +79,7 @@ function SecurityConsole() {
             <Button size="sm" variant="outline" disabled={run.isPending || (note[r.id] ?? "").trim().length < 3} onClick={() => run.mutate(() => decide({ data: { requestId: r.id, approve: false, note: note[r.id]! } }))}>{text("Decline", "رفض")}</Button>
           </div>}
           {r.status === "proposed" && r.proposed_by === q.data?.actorId && <p className="text-xs text-muted-foreground">{text("You proposed this; a different admin must approve it.", "أنت اقترحت هذا؛ يجب أن يوافق مدير آخر.")}</p>}
-          {q.data?.isAdmin && r.status === "approved" && !r.completed_at && r.target_user_id !== q.data?.actorId && <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => run.mutate(() => retry({ data: { requestId: r.id } }))}>{text("Retry factor removal", "إعادة محاولة الإزالة")}</Button>}
+          {q.data?.isAdmin && r.status === "approved" && !(r.completed_at && r.sessions_revoked_at) && r.target_user_id !== q.data?.actorId && <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => run.mutate(() => retry({ data: { requestId: r.id } }))}>{r.completed_at ? text("Retry ending sessions", "إعادة محاولة إنهاء الجلسات") : text("Retry factor removal", "إعادة محاولة الإزالة")}</Button>}
         </CardContent></Card>)}
         {q.data && !q.data.requests.length && <p className="text-sm text-muted-foreground">{text("No reset requests.", "لا توجد طلبات.")}</p>}
       </div>
