@@ -25,7 +25,12 @@ const SCHEMA = `
   CREATE TABLE public.cancellation_requests (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), deal_id uuid, status text);
   CREATE TABLE public.notifications (user_id uuid, deal_id uuid, kind text, title text, body text);
   CREATE TABLE public.deal_events (deal_id uuid, title text, note text);
-  CREATE FUNCTION public.create_auction_release(_deal uuid) RETURNS void LANGUAGE sql AS $$ SELECT NULL::void $$;`;
+  CREATE FUNCTION public.create_auction_release(_deal uuid) RETURNS void LANGUAGE sql AS $$ SELECT NULL::void $$;
+  -- 0051 (PR #3) compliance helpers, as stubs: holds are tested in compliance-migrations.test.ts.
+  CREATE TABLE public.sec_test_holds (deal_id uuid PRIMARY KEY, refund_frozen boolean DEFAULT false, auto_blocked boolean DEFAULT false);
+  CREATE FUNCTION public.aml_refund_frozen(_deal uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT coalesce((SELECT refund_frozen FROM public.sec_test_holds WHERE deal_id = _deal), false) $$;
+  CREATE FUNCTION public.aml_deal_auto_release_blocked(_deal uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT coalesce((SELECT auto_blocked FROM public.sec_test_holds WHERE deal_id = _deal), false) $$;
+  CREATE FUNCTION public.aml_cancel_pending_deal(_deal uuid, _actor uuid, _refund_key text, _note text) RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;`;
 
 const BUYER = "00000000-0000-0000-0000-0000000000c3", SELLER = "00000000-0000-0000-0000-0000000000d4";
 let n = 0;
@@ -116,7 +121,7 @@ function suite(name: string, connect: () => Promise<{ q: Q; close: () => Promise
 
     it("F-11: cancel first — a funding can no longer be recorded on the cancelled deal", async () => {
       const id = await deal(q, "pending_funding");
-      await q(`SELECT cancel_unfunded_deal($1, $2, false, 'REF-CANCEL', 'n')`, [id, BUYER]);
+      await q(`SELECT aml_cancel_pending_deal($1, $2, 'REF-CANCEL', 'n', false)`, [id, BUYER]);
       expect((await q(`SELECT status FROM deals WHERE id=$1`, [id]))[0].status).toBe("cancelled");
       await expect(q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency) VALUES ($1, 'funding', 'processing', 1030, 'SAR')`, [id]))
         .rejects.toThrow(/no longer open for payment/);
@@ -125,11 +130,11 @@ function suite(name: string, connect: () => Promise<{ q: Q; close: () => Promise
     it("F-11: a payment being confirmed blocks the cancellation; a confirmed one is refunded in full", async () => {
       const id = await deal(q, "pending_funding");
       await q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency) VALUES ($1, 'funding', 'processing', 1030, 'SAR')`, [id]);
-      await expect(q(`SELECT cancel_unfunded_deal($1, $2, false, 'REF-CANCEL', 'n')`, [id, BUYER])).rejects.toThrow(/being confirmed/);
+      await expect(q(`SELECT aml_cancel_pending_deal($1, $2, 'REF-CANCEL', 'n', false)`, [id, BUYER])).rejects.toThrow(/Funding in progress/);
       expect((await q(`SELECT status FROM deals WHERE id=$1`, [id]))[0].status).toBe("pending_funding");
       await q(`UPDATE deal_transactions SET status='succeeded' WHERE deal_id=$1`, [id]);
-      await expect(q(`SELECT cancel_unfunded_deal($1, $2, true, 'REF-CANCEL', 'n')`, [id, BUYER])).rejects.toThrow(/recorded payment/);
-      const r = (await q(`SELECT cancel_unfunded_deal($1, $2, false, 'REF-CANCEL', 'n') AS r`, [id, BUYER]))[0].r;
+      await expect(q(`SELECT aml_cancel_pending_deal($1, $2, 'REF-CANCEL', 'n', true)`, [id, BUYER])).rejects.toThrow(/recorded payment/);
+      const r = (await q(`SELECT aml_cancel_pending_deal($1, $2, 'REF-CANCEL', 'n', false) AS r`, [id, BUYER]))[0].r;
       expect(r.refund_id).toBeTruthy();
       expect((await q(`SELECT kind, amount::float8 a FROM deal_transactions WHERE id=$1`, [r.refund_id]))[0]).toEqual({ kind: "refund", a: 1030 });
     });
@@ -138,7 +143,7 @@ function suite(name: string, connect: () => Promise<{ q: Q; close: () => Promise
       for (let i = 0; i < 20; i++) {
         const id = await deal(q, "pending_funding");
         await Promise.allSettled([
-          q(`SELECT cancel_unfunded_deal($1, $2, false, 'REF-CANCEL', 'n')`, [id, BUYER]),
+          q(`SELECT aml_cancel_pending_deal($1, $2, 'REF-CANCEL', 'n', false)`, [id, BUYER]),
           q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency) VALUES ($1, 'funding', 'processing', 1030, 'SAR')`, [id]),
         ]);
         const status = (await q(`SELECT status FROM deals WHERE id=$1`, [id]))[0].status;
@@ -161,6 +166,71 @@ function suite(name: string, connect: () => Promise<{ q: Q; close: () => Promise
       expect(await releases(q, tracked)).toBe(1);
       expect(await releases(q, proof)).toBe(1);
       expect(await q(`SELECT has_function_privilege('anon', 'public.run_auto_release()', 'execute') a`)).toEqual([{ a: false }]);
+    });
+
+    it("consolidated cancel: a confirmed compliance match freezes the refund and leaves the deal unchanged", async () => {
+      const id = await deal(q, "pending_funding");
+      await q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency) VALUES ($1, 'funding', 'succeeded', 1030, 'SAR')`, [id]);
+      await q(`INSERT INTO sec_test_holds(deal_id, refund_frozen) VALUES ($1, true)`, [id]);
+      const r = (await q(`SELECT aml_cancel_pending_deal($1, $2, 'REF-CANCEL', 'n') AS r`, [id, BUYER]))[0].r; // 4-arg call (PR #3 callers)
+      expect(r).toEqual({ status: "refund_frozen" });
+      expect((await q(`SELECT status FROM deals WHERE id=$1`, [id]))[0].status).toBe("pending_funding");
+      expect((await q(`SELECT count(*)::int n FROM deal_transactions WHERE deal_id=$1 AND kind='refund'`, [id]))[0].n).toBe(0);
+      expect((await q(`SELECT count(*)::int n FROM pg_proc WHERE proname IN ('aml_cancel_pending_deal', 'cancel_unfunded_deal')`))[0].n).toBe(1);
+    });
+
+    it("compliance: auto-release skips a blocked deal and still releases the others", async () => {
+      const blocked = await deal(q, "delivered", { tracking: "TRK-777777", shipped_at: new Date().toISOString() });
+      const other = await deal(q, "delivered", { tracking: "TRK-888888", shipped_at: new Date().toISOString() });
+      await q(`INSERT INTO sec_test_holds(deal_id, auto_blocked) VALUES ($1, true)`, [blocked]);
+      await q(`SELECT run_auto_release()`);
+      expect(await releases(q, blocked)).toBe(0);
+      expect(await releases(q, other)).toBe(1);
+    });
+
+    it("R4-Lb2: a payment confirmed between the two settle statements never revives a cancelled deal or allows a release", async () => {
+      const id = await deal(q, "pending_funding");
+      const fund = crypto.randomUUID();
+      await q(`INSERT INTO deal_transactions(id, deal_id, kind, status, amount, fee, currency, provider, idempotency_key) VALUES ($1, $2, 'funding', 'processing', 103, 3, 'SAR', 'manual', 'Q4-F5')`, [fund, id]);
+      // settle statement 1
+      await q(`UPDATE deal_transactions SET status='succeeded' WHERE id=$1 AND status IN ('pending','processing')`, [fund]);
+      // a party cancels now: cancelled + full refund
+      const r = (await q(`SELECT aml_cancel_pending_deal($1, $2, 'K422', 'n') AS r`, [id, BUYER]))[0].r;
+      expect(r.status).toBe("cancelled");
+      expect(r.refund_ids).toHaveLength(1);
+      // settle statement 2 as the old code ran it (unconditional): refused by the terminal-status trigger
+      await expect(q(`UPDATE deals SET status='held' WHERE id=$1`, [id])).rejects.toThrow(/final/);
+      // the guarded form the code now uses changes nothing
+      expect(await q(`UPDATE deals SET status='held' WHERE id=$1 AND status='pending_funding' RETURNING id`, [id])).toEqual([]);
+      // a buyer release (RPC or direct insert) is refused while the refund covers the funding
+      await expect(buyerRelease(q, id)).rejects.toThrow(/only be released while/);
+      await expect(q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency, created_by) VALUES ($1, 'release', 'processing', 100, 'SAR', $2)`, [id, BUYER]))
+        .rejects.toThrow(/no release is possible|refund is recorded/);
+      expect(await releases(q, id)).toBe(0);
+    });
+
+    it("cancelled and refunded deals are final, from anyone", async () => {
+      for (const status of ["cancelled", "refunded"]) {
+        const id = await deal(q, status);
+        await expect(q(`UPDATE deals SET status='held' WHERE id=$1`, [id])).rejects.toThrow(/final/);
+        await q(`UPDATE deals SET shipping_tracking='x' WHERE id=$1`, [id]); // other columns may still change
+      }
+      const held = await deal(q, "held");
+      await q(`UPDATE deals SET status='refunded' WHERE id=$1`, [held]); // into a terminal status is fine
+    });
+
+    it("release vs refund: a refund blocks a whole-deal release, except the release of the same dispute decision", async () => {
+      const id = await deal(q, "held");
+      await q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency, idempotency_key) VALUES ($1, 'refund', 'processing', 300, 'SAR', 'DL-X-REFUND-abcdef12')`, [id]);
+      await q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency, idempotency_key, release_part) VALUES ($1, 'release', 'processing', 700, 'SAR', 'DL-X-RELEASE-abcdef12', 'dispute')`, [id]);
+      const other = await deal(q, "held");
+      await q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency, idempotency_key) VALUES ($1, 'refund', 'processing', 300, 'SAR', 'DL-Y-REFUND-abcdef12')`, [other]);
+      await expect(q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency, idempotency_key, release_part) VALUES ($1, 'release', 'processing', 700, 'SAR', 'DL-Y-RELEASE-99999999', 'dispute')`, [other]))
+        .rejects.toThrow(/refund is recorded/);
+      await expect(buyerRelease(q, other)).rejects.toThrow(/refund is recorded/);
+      // A failed refund does not block; milestone and retention releases are not affected.
+      await q(`UPDATE deal_transactions SET status='failed' WHERE deal_id=$1 AND kind='refund'`, [other]);
+      expect((await buyerRelease(q, other)).replayed).toBe(false);
     });
 
     it("L1: a tracking value needs at least 6 letters or digits", async () => {
@@ -187,18 +257,84 @@ function suite(name: string, connect: () => Promise<{ q: Q; close: () => Promise
   });
 }
 
-suite("0038 money races (PGlite, real migration)", async () => {
+suite("0054 money races (PGlite, real migration)", async () => {
   const db = new PGlite();
   await db.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;");
   return { q: async (text, params = []) => (params.length ? (await db.query(text, params)).rows : (await db.exec(text)).at(-1)?.rows ?? []) as any[], close: () => db.close(), concurrent: false };
 });
 
 const url = process.env["RELEASE_RACE_DATABASE_URL"] ?? process.env["CANCEL_RACE_DATABASE_URL"];
-if (!url) describe.skip("0038 money races (real PostgreSQL sessions): set RELEASE_RACE_DATABASE_URL", () => { it("skipped", () => {}); });
-else suite("0038 money races (real PostgreSQL sessions)", async () => {
+// QA round 4 two-session scenarios (c1, c2, c3), rebuilt from QA's recorded outputs, on independent PostgreSQL sessions.
+const twoSession = (dbUrl: string) => describe("0054 two-session cancel vs funding (QA c1/c2/c3, real PostgreSQL)", () => {
+  let sql: ReturnType<typeof postgres>;
+  const q: Q = (text, params = []) => sql.unsafe(text, params as any[]) as any;
+  beforeAll(async () => {
+    sql = postgres(dbUrl, { max: 8, onnotice: () => {} });
+    await sql.unsafe("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
+    await sql.unsafe("DO $$ BEGIN CREATE ROLE anon; EXCEPTION WHEN duplicate_object THEN NULL; END $$; DO $$ BEGIN CREATE ROLE authenticated; EXCEPTION WHEN duplicate_object THEN NULL; END $$; DO $$ BEGIN CREATE ROLE service_role; EXCEPTION WHEN duplicate_object THEN NULL; END $$;");
+    await sql.unsafe(SCHEMA);
+    await sql.unsafe(MIGRATION());
+  }, 30_000);
+  afterAll(async () => { await sql?.end(); });
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("c1: a funding confirmation held open while a party cancels: the cancel waits, then refunds; the deal stays cancelled", async () => {
+    const id = await deal(q, "pending_funding"); const fund = crypto.randomUUID();
+    await q(`INSERT INTO deal_transactions(id, deal_id, kind, status, amount, currency) VALUES ($1, $2, 'funding', 'processing', 1030, 'SAR')`, [fund, id]);
+    const b = await sql.reserve();
+    await b.unsafe("BEGIN");
+    await b.unsafe(`UPDATE deal_transactions SET status='succeeded' WHERE id=$1`, [fund]);
+    let settled = false;
+    const cancel = q(`SELECT aml_cancel_pending_deal($1, $2, 'K-C1', 'n') AS r`, [id, BUYER]).then((r) => r[0].r, (e) => ({ error: String(e.message) })).finally(() => { settled = true; });
+    await pause(300);
+    expect(settled).toBe(false); // waits for the funding row lock
+    await b.unsafe("COMMIT"); b.release();
+    const r = await cancel;
+    expect(r.status).toBe("cancelled");
+    expect(r.refund_ids).toHaveLength(1);
+    // settle statement 2 cannot revive it
+    expect(await q(`UPDATE deals SET status='held' WHERE id=$1 AND status='pending_funding' RETURNING id`, [id])).toEqual([]);
+    await expect(q(`UPDATE deals SET status='held' WHERE id=$1`, [id])).rejects.toThrow(/final/);
+    await expect(buyerRelease(q, id)).rejects.toThrow(/only be released while/);
+  });
+
+  it("c2: a cancel held open while a funding is inserted: the insert waits, then is refused", async () => {
+    const id = await deal(q, "pending_funding");
+    const a = await sql.reserve();
+    await a.unsafe("BEGIN");
+    const r = (await a.unsafe(`SELECT aml_cancel_pending_deal($1, $2, 'K-C2', 'n') AS r`, [id, BUYER]))[0].r;
+    expect(r).toMatchObject({ status: "cancelled", refund_ids: [] });
+    let settled = false;
+    const insert = q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency) VALUES ($1, 'funding', 'processing', 1030, 'SAR')`, [id])
+      .then(() => "inserted", (e) => String(e.message)).finally(() => { settled = true; });
+    await pause(300);
+    expect(settled).toBe(false); // waits for the deal row lock
+    await a.unsafe("COMMIT"); a.release();
+    expect(await insert).toMatch(/no longer open for payment/);
+    expect((await q(`SELECT count(*)::int n FROM deal_transactions WHERE deal_id=$1 AND kind='funding'`, [id]))[0].n).toBe(0);
+  });
+
+  it("c3: two cancels at once: one cancels with one refund, the other is refused", async () => {
+    const id = await deal(q, "pending_funding");
+    await q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency) VALUES ($1, 'funding', 'succeeded', 1030, 'SAR')`, [id]);
+    const results = await Promise.allSettled([
+      q(`SELECT aml_cancel_pending_deal($1, $2, 'K-C3', 'n') AS r`, [id, BUYER]),
+      q(`SELECT aml_cancel_pending_deal($1, $2, 'K-C3', 'n') AS r`, [id, SELLER]),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(String((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason?.message)).toMatch(/no longer waiting for funding/);
+    expect((await q(`SELECT count(*)::int n FROM deal_transactions WHERE deal_id=$1 AND kind='refund'`, [id]))[0].n).toBe(1);
+  });
+});
+
+if (!url) describe.skip("0054 money races (real PostgreSQL sessions): set RELEASE_RACE_DATABASE_URL", () => { it("skipped", () => {}); });
+else suite("0054 money races (real PostgreSQL sessions)", async () => {
   if (!url || !/^postgres(?:ql)?:\/\/[^@]+@(?:localhost|127\.0\.0\.1)/.test(url)) throw new Error("Only a disposable localhost test database is allowed.");
   const sql = postgres(url, { max: 8, onnotice: () => {} });
   await sql.unsafe("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
   await sql.unsafe("DO $$ BEGIN CREATE ROLE anon; EXCEPTION WHEN duplicate_object THEN NULL; END $$; DO $$ BEGIN CREATE ROLE authenticated; EXCEPTION WHEN duplicate_object THEN NULL; END $$; DO $$ BEGIN CREATE ROLE service_role; EXCEPTION WHEN duplicate_object THEN NULL; END $$;");
   return { q: (text, params = []) => sql.unsafe(text, params as any[]) as any, close: () => sql.end(), concurrent: true };
 });
+
+// Runs after the suite above in the same file (describe blocks run one after the other), on the same disposable database.
+if (url) twoSession(url);

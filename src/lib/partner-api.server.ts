@@ -165,7 +165,7 @@ export async function cancelPartnerDeal(admin: Admin, ctx: PartnerContext, ref: 
     if (deal.status !== "pending_funding") throw new Error("Only a deal that has not been paid can be cancelled through the API.");
     const { count } = await admin.from("deal_transactions").select("id", { count: "exact", head: true }).eq("deal_id", deal.id).eq("kind", "funding").in("status", ["pending", "processing", "succeeded"]);
     if ((count ?? 0) > 0) throw new Error("A payment has started on this deal, so it cannot be cancelled through the API.");
-    // F-11: re-checked under the deal row lock (0038), so a payment cannot be confirmed on the cancelled deal.
+    // F-11: re-checked under the deal row lock (aml_cancel_pending_deal, 0051 + 0054), so a payment cannot be confirmed on the cancelled deal.
     const { cancelUnfundedDeal } = await import("@/lib/money-guards.server");
     await cancelUnfundedDeal(admin, { dealId: deal.id, ref: deal.ref, actorId: ctx.partner.owner_id, staff: true, note: parsed.data.reason });
     await admin.from("deal_events").insert({ deal_id: deal.id, actor_id: ctx.partner.owner_id, title: `Cancelled by ${ctx.partner.name} before payment (partner API)`, note: parsed.data.reason });

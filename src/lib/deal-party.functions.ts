@@ -204,7 +204,7 @@ export async function confirmDeliveryAs(userId: string, data: { dealId: string }
     if (error) throw error;
     // F-16: the seller's word alone never starts an automatic payout. Automatic release after the inspection period
     // needs delivery evidence (tracking recorded with the shipment, or a proof-of-delivery / shipping document from the
-    // seller; checked again by run_auto_release, 0038). Without it the funds wait for the buyer's confirmation.
+    // seller; checked again by run_auto_release, 0054). Without it the funds wait for the buyer's confirmation.
     const { hasDeliveryEvidence } = await import("@/lib/delivery-evidence");
     const { data: files } = await admin.from("deal_attachments").select("category, uploaded_by").eq("deal_id", deal.id);
     const evidence = hasDeliveryEvidence(deal, files ?? []);

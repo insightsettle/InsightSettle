@@ -144,7 +144,7 @@ export const requestFundsRelease = createServerFn({ method: "POST" })
     }
 
     // F-02: one locked, idempotent call. A double click, a retry or a concurrent request (web, mobile API) gets the
-    // release that already exists; the database allows only one open or paid whole-deal release (0038).
+    // release that already exists; the database allows only one open or paid whole-deal release (0054).
     const { createBuyerRelease } = await import("./money-guards.server");
     let tx: { id: string; status: string; replayed: boolean };
     try {

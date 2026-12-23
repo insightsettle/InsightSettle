@@ -121,12 +121,14 @@ export async function settleMilestoneTx(admin: any, tx: any, ref: string) {
 }
 
 /** After upfront funding: every milestone becomes funded and the deal is in progress. */
-export async function markMilestonesFunded(admin: any, dealId: string) {
+export async function markMilestonesFunded(admin: any, dealId: string): Promise<"none" | "funded" | "not_pending"> {
   const ms = await listMilestones(admin, dealId);
-  if (!ms.length) return false;
+  if (!ms.length) return "none";
+  // QA R4-Lb2: only a deal still waiting for funding moves on; a cancelled deal is never revived.
+  const { data: moved } = await admin.from("deals").update({ status: "in_progress" }).eq("id", dealId).eq("status", "pending_funding").select("id");
+  if (!moved?.length) return "not_pending";
   await admin.from("deal_milestones").update({ status: "funded", funded_at: new Date().toISOString() }).eq("deal_id", dealId).eq("status", "pending");
-  await admin.from("deals").update({ status: "in_progress" }).eq("id", dealId);
-  return true;
+  return "funded";
 }
 
 /** Per-milestone funding: the next milestone waiting for funding (lowest sequence), or null. */

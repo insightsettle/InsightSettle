@@ -1,5 +1,5 @@
 /**
- * Delivery evidence for the automatic release (security review F-16). Mirrors sec_has_delivery_evidence (migration 0038):
+ * Delivery evidence for the automatic release (security review F-16). Mirrors sec_has_delivery_evidence (migration 0054):
  * either the shipment has a carrier tracking number recorded with it, or the seller (not the buyer) uploaded a
  * proof-of-delivery or shipping document. A delivery confirmed without evidence is shown as declared by the seller and
  * is released only when the buyer confirms.
