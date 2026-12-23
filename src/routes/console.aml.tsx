@@ -52,8 +52,8 @@ function AmlConsole() {
     <div data-no-localize className="mt-6 space-y-5">
       <div className="flex items-center gap-2"><ShieldAlert className="size-5 text-primary" /><h2 className="text-xl font-semibold">{text("AML queue", "قائمة مكافحة غسل الأموال")}</h2></div>
       <p className="rounded-md border border-border bg-muted/40 p-3 text-xs leading-6 text-muted-foreground">{text(
-        "The licensed partner holds the funds and owns the AML/CFT programme. Insight screens, flags and prepares evidence. Every decision to discount, confirm, close or lift a hold needs two staff members. Case files are prepared for review by the compliance officer; Insight never files reports.",
-        "الشريك المرخّص يحتفظ بالأموال ويملك برنامج مكافحة غسل الأموال وتمويل الإرهاب. إنسايت يفحص وينبّه ويُعدّ الأدلة. كل قرار استبعاد أو تأكيد أو إغلاق أو رفع إيقاف يحتاج موظفَين. ملفات الحالات تُعدّ لمراجعة مسؤول الامتثال؛ ولا يرفع إنسايت أي بلاغ.")}</p>
+        "The partner bank or payment provider (the licensed party) holds the funds and owns the AML/CFT programme. Insight screens, flags and prepares evidence. Every decision to discount, confirm, close or lift a hold needs two staff members. Case files are prepared for review by the compliance officer; Insight never files reports.",
+        "البنك أو مزود الدفع الشريك (الجهة المرخّصة) يحتفظ بالأموال ويملك برنامج مكافحة غسل الأموال وتمويل الإرهاب. إنسايت يفحص وينبّه ويُعدّ الأدلة. كل قرار استبعاد أو تأكيد أو إغلاق أو رفع إيقاف يحتاج موظفَين. ملفات الحالات تُعدّ لمراجعة مسؤول الامتثال؛ ولا يرفع إنسايت أي بلاغ.")}</p>
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="overview">{text("Overview", "نظرة عامة")}</TabsTrigger>
@@ -291,7 +291,7 @@ function Lists() {
     <div className="mt-4 space-y-4">
       <Card><CardContent className="space-y-3 p-4 text-sm">
         <h3 className="font-semibold">{text("Upload a list (admins; every upload is recorded)", "رفع قائمة (للمديرين؛ يُسجَّل كل رفع)")}</h3>
-        <p className="text-xs text-muted-foreground">{text("CSV with the header", "ملف CSV بالترويسة")} <code dir="ltr">{LIST_CSV_HEADER.join(",")}</code>. {text("Categories: sanctions, pep, internal_watchlist, high_risk_country (needs a two-letter country code). Aliases separated by |. Use only lists Insight is licensed to use; a commercial sanctions feed needs a vendor subscription.", "الفئات: sanctions و pep و internal_watchlist و high_risk_country (تحتاج رمز دولة من حرفين). الأسماء البديلة مفصولة بـ |. استخدم فقط القوائم المرخص لإنسايت استخدامها؛ قوائم العقوبات التجارية تحتاج اشتراكًا لدى مزود.")}</p>
+        <p className="text-xs text-muted-foreground">{text("CSV with the header", "ملف CSV بالترويسة")} <code dir="ltr">{LIST_CSV_HEADER.join(",")}</code>. {text("Categories: sanctions, pep, internal_watchlist, high_risk_country (needs a two-letter country code). Aliases separated by |. Upload only lists Insight has the right to use; a commercial sanctions feed needs a vendor subscription.", "الفئات: sanctions و pep و internal_watchlist و high_risk_country (تحتاج رمز دولة من حرفين). الأسماء البديلة مفصولة بـ |. ارفع فقط القوائم التي يحق لإنسايت استخدامها؛ قوائم العقوبات التجارية تحتاج اشتراكًا لدى مزود.")}</p>
         <Button size="sm" variant="ghost" onClick={() => download("aml-list-template.csv", `${LIST_CSV_HEADER.join(",")}\nFictional Person,internal_watchlist,,Fictional Alias,1980-01-01,INTERNAL-1\n`, "text/csv")}><Download className="size-4" />{text("Template", "القالب")}</Button>
         <div className="grid gap-2 sm:grid-cols-2">
           <Input dir="ltr" value={listCode} onChange={(e) => setListCode(e.target.value.toLowerCase())} placeholder="list_code" aria-label={text("List code", "رمز القائمة")} />

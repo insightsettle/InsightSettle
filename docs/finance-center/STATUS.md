@@ -239,3 +239,62 @@ QA round 2: the chain walk now follows the approver's whole grant history (any p
 QA round 3 (X4): the approval check also walks the PROPOSER's grant chain the same way and refuses when the approver appears in it, and requires the proposer's access to have been at least 24 hours old when the proposal was created. Proposals from staff whose access is under 24 hours old are also refused up front.
 
 **Migrations 0042 and 0043 are NOT applied.** Journal entries idx 30/31 and snapshots were added like 0041 (`drizzle-kit check` passes). The hosted database records drizzle migrations in `drizzle.__drizzle_migrations` (latest: 0041). Migrations 0031–0040 have no journal entry or record there, so they were applied by Lovable's agent outside the drizzle journal; no workflow in this repo applies migrations. Nothing shows that a GitHub sync applies them automatically. After merging, apply 0042 then 0043 deliberately (ask Lovable to apply the pending drizzle migrations, or run `drizzle-kit migrate` with `LOVABLE_DB_MIGRATION_URL`), then check: no INSERT/DELETE policy on `user_roles`, `staff_set_level` exists, and stored payloads have no `token`.
+
+## AML controls, two-step verification and record retention (23 Dec 2026, branch `feat/aml-and-mfa`)
+
+Context: a Bahraini bank asked for AML controls and strong cybersecurity. Framing kept from the founder docs: the licensed partner (bank or PSP) holds the funds and owns the AML/CFT programme; Insight collects data, screens, flags, and gives the partner and staff evidence and case tools. Filing with the Financial Intelligence Unit is decided by the responsible compliance officer, never by Insight; the UI says "for review by the compliance officer" / "prepared (not filed)". No UI text says Insight is licensed, regulated or compliant. Fees, D-66, four-eyes, one provider per deal, D-68 and test-mode-only Moyasar are unchanged.
+
+### Two-step verification (TOTP, Supabase Auth MFA)
+| Item | Status |
+|---|---|
+| Staff guard | `requireStaffAccess` refuses any session whose verified JWT `aal` is not `aal2` (restores SEC-1, removed under D-11/D-62). Every staff, finance and approval server function goes through it. Staff read fallbacks (fee invoice, FX quote, `/api/deal-risk`) use `isStaffWithMfa`. |
+| Rollout without lockout | Console shows ONLY the enrolment screen while a staff member has no verified factor; only the code screen with a factor and an aal1 session. Deep console URLs redirect to `/console` until aal2. |
+| Recovery | Console → System → Security: one admin proposes a reset with a reason (≥ 10 chars), a different independent admin approves (`assertIndependentApprover` + database four-eyes), the server removes the factor through the Auth admin API; audited (`MFA_RESET_*`). Needs migration 0050. |
+| Customers | Optional "Extra protection" in Account & verification. Once on, the app asks for the code at sign-in and funding/release need aal2. `platform_settings.customer_mfa_release_threshold_sar` (default NULL = off) can require aal2 for releases above an amount; changed only by an approved compliance-settings proposal. |
+
+### AML screening (provider-agnostic)
+- `ScreeningProvider` interface (`src/lib/aml/screening.ts`): `localListProvider` (Arabic/Latin normalised fuzzy names, threshold 0.88 by default, date-of-birth adjustment; categories sanctions, PEP, internal watchlist; high-risk countries are flags) and `externalVendorStub` (NOT CONNECTED, never reports clear, never trusted alone).
+- Lists: staff admins upload CSV (`name,category,country,aliases,date_of_birth,reference`; ≤ 5,000 rows, ≤ 2 MB); replace deactivates previous entries, never deletes; every upload audited (`AML_LIST_UPLOAD`, SHA-256). No real sanctions data is shipped.
+- Runs on: identity, business and payout verification by staff (stops on a potential match), funding acceptance (parties never screened), every buyer release and milestone approval (both parties rescreened), and the 10-minute job (`/api/public/auto-release`: onboarding screening of new parties, periodic rescreen by risk rating). A match staff already discounted (same entry and name) is recorded but not raised again.
+- Results `clear` / `potential_match`; only two staff members turn a potential match into `confirmed_match` or discount it.
+- Money hold: a potential or confirmed match opens one case with `holds_money`; funding, release and payout confirmation are refused in the server (`amlMoneyGate`) and in the database (`guard_money_during_aml_hold`; `run_auto_release` skips such deals). Refunds are not blocked. Customer message gives no detail (no tipping off).
+
+### Transaction monitoring → alerts → cases
+- Nine rules (`src/lib/aml/rules.ts`): large deal (SAR equivalent or per-currency), velocity, structuring, repeat counterparties, high-risk cross-border, new account high amount, repeated failed payments, quick refund after funding, payout name mismatch. Thresholds in `platform_settings.aml_rules`, changed only through an approved `compliance_settings_proposal` (second admin, `assertIndependentApprover`). Alerts are idempotent (dedupe key).
+- Console → Customers → AML queue: Overview (KPIs, providers, risk ratings with EDD prompts, settings proposals), Alerts (open a case for one party's alerts), Cases (assign, notes, https evidence links, status open/under review/escalated, decisions discount / confirm match / close / lift hold under four-eyes in the database, prepare case file), Lists.
+- "Prepare suspicious-activity report" compiles parties, deals, transactions, ledger, timeline, documents, screenings, alerts and notes into JSON (SHA-256, PDF view); recorded in `aml_case_files` with status `prepared_not_filed` only.
+- Support-only staff cannot see AML data (they talk to customers).
+
+### Customer risk rating (staff only)
+Low/medium/high from KYC status, country, PEP flag, deal sizes and alerts (`src/lib/aml/risk-rating.ts`); high = EDD required; rescreen every 365/180/30 days (configurable).
+
+### Record retention
+- `RECORD_RETENTION_YEARS = 10` (`src/lib/aml/retention.ts`) and `platform_settings.record_retention_years` (default 10, CHECK 10–30, approved proposal only), counted from the end of the relationship (only `account_state = 'closed'` ends it).
+- Migration 0052 refuses DELETE/TRUNCATE of deals and their transactions, ledger, invoices, events, disputes, evidence and attachments, KYC documents, profiles, business profiles, payout accounts, audit logs and all AML tables during retention; TRUNCATE revoked from browsers. Deleting an auth user therefore fails while records are retained: account deletion requests are handled as closure.
+- Exceptions: the sandbox demo reset (`insight.demo_reset` flag; remove before live operations) and withdrawing an identity upload that was never reviewed.
+- Found and fixed: customers could delete their own reviewed identity files from storage (policy now limited to unreviewed uploads), and the client deleted the file before the record.
+- Checked: there is no customer data-export or deletion flow yet; `interest_register` deletions (prospects, no relationship) are not retained records.
+
+### Security hardening
+Every response gets HSTS (https), nosniff, Referrer-Policy, Permissions-Policy, enforced `frame-ancestors`/`base-uri`/`object-src` (and X-Frame-Options DENY on insightsettle.com), plus a report-only full CSP. Best-effort per-instance rate limits on the payment return, card webhook, AI staff endpoints, `/api/v1` and server functions (429 + Retry-After). A durable edge rate limit is still needed.
+
+### Migrations (files only, NOT applied)
+| File | Journal | Content |
+|---|---|---|
+| `0038_0050_mfa_reset_and_compliance_settings.sql` | idx 38 | `mfa_reset_requests`, settings columns, `compliance_settings_proposal` in `finance_append_record` |
+| `0039_0051_aml_screening_monitoring_cases.sql` | idx 39 | AML tables, RLS, guards, case functions, money hold, auto-release patch |
+| `0040_0052_record_retention_guard.sql` | idx 40 | retention guard, TRUNCATE revoke, KYC storage delete policy |
+
+Generated with `drizzle-kit generate --custom` after the `0037_0049_apply_pending_noop` entry (the `00NN_` prefix is the journal position, the second number the planned migration number). `drizzle-kit check` passes. Apply in order 0050 → 0051 → 0052 (ask Lovable to apply pending drizzle migrations, or `drizzle-kit migrate` with `LOVABLE_DB_MIGRATION_URL`). Until applied: staff two-step is already enforced (no migration needed), AML gates are skipped with a warning (money flows unchanged), console pages say "not installed".
+
+**Before merging:** every staff account must be able to enrol an authenticator app (the console asks on next sign-in); check that MFA (TOTP) is enabled in the project's auth settings.
+
+### Tests
+`mfa.test.ts`, `aml/aml.test.ts`, `aml-gates.test.ts`, `compliance-migrations.test.ts` (real 0047/0048/0050/0051/0052 on PGlite, twice), `http-security.test.ts`.
+
+### Needs a human or a vendor
+- External sanctions/PEP list subscription and its adapter (World-Check, ComplyAdvantage or similar) and the right to use any uploaded list.
+- Appointment of a compliance officer (MLRO) and the partner's written AML/CFT responsibilities; calibration of thresholds.
+- Registration with the Financial Intelligence Unit (by the licensed party / compliance officer) and the filing procedure.
+- External penetration test; durable edge rate limiting; enforcing the full CSP after reviewing report-only violations.
+- Beneficial-owner fields do not exist in onboarding yet (the authorised person is screened).
