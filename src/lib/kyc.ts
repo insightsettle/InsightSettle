@@ -66,30 +66,4 @@ export async function kycDocumentUrl(path: string) {
   return data.signedUrl;
 }
 
-/** Staff view: every submitted document. */
-export async function listAllKycDocuments() {
-  const { data, error } = await supabase
-    .from("kyc_documents")
-    .select("*")
-    .order("created_at", { ascending: false });
-  if (error) throw error;
-  return (data ?? []) as KycDocument[];
-}
-
-export async function reviewKycDocument(input: {
-  id: string;
-  status: "approved" | "rejected";
-  note: string;
-}) {
-  const { data: auth } = await supabase.auth.getUser();
-  const { error } = await supabase
-    .from("kyc_documents")
-    .update({
-      status: input.status,
-      review_note: input.note || null,
-      reviewed_by: auth.user?.id ?? null,
-      reviewed_at: new Date().toISOString(),
-    })
-    .eq("id", input.id);
-  if (error) throw error;
-}
+// Staff review moved to src/lib/kyc-review.functions.ts (server functions behind the staff guard).
