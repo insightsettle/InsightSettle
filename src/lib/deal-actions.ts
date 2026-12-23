@@ -46,9 +46,9 @@ async function logEvent(dealId: string, title: string, note?: string | null) {
   });
 }
 
-async function announce(dealId: string, title: string, body?: string | null, alertStaff = false) {
+async function announce(dealId: string, event: "message" | "evidence" | "support", excerpt?: string | null) {
   try {
-    await notifyDealActivity({ data: { dealId, title, body: body ?? null, alertStaff } });
+    await notifyDealActivity({ data: { dealId, event, excerpt: excerpt ?? null } });
   } catch {
     // Notifications must never block the deal action itself.
   }
@@ -75,7 +75,7 @@ export async function postDealMessage(dealId: string, body: string) {
     body,
   });
   if (error) throw error;
-  await announce(dealId, `New message from ${name}`, body.slice(0, 200));
+  await announce(dealId, "message", body.slice(0, 200));
 }
 
 export async function listTimeline(dealId: string) {
@@ -160,7 +160,7 @@ export async function addDisputeEvidence(dealId: string, disputeId: string, note
   }
   const { error } = await supabase.from("dispute_evidence").insert({ dispute_id: disputeId, uploaded_by: user.id, note: note || null, file_path: path, file_name: name });
   if (error) throw error;
-  await announce(dealId, "New dispute evidence was added", note || name, true);
+  await announce(dealId, "evidence", note || name);
 }
 
 export type TaxInvoiceRow = { invoice_number: string; fee: number; vat_rate: number; vat: number; total: number; currency: string; issued_at: string; milestone_id: string | null };
@@ -227,5 +227,5 @@ export async function submitRating(input: {
 
 export async function contactSupport(dealId: string, note: string) {
   await logEvent(dealId, "Member asked Insight support for help", note);
-  await announce(dealId, "A member asked Insight support for help", note, true);
+  await announce(dealId, "support", note);
 }

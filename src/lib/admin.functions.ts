@@ -319,7 +319,16 @@ export const setFeeOverride = createServerFn({ method: "POST" })
         .parse(input),
   )
   .handler(async ({ data, context }) => {
-    const admin = await assertStaff(context, "finance");
+    const admin = (await assertStaff(context, "finance")) as any;
+    // F-12: a fee waiver needs a second, independent approver (maker-checker in finance_records). Removing an offer
+    // restores the standard fee and applies at once.
+    if (data.percent !== null || data.flat !== null) {
+      const { data: deal, error: dealError } = await admin.from("deals").select("id, ref, currency, status").eq("id", data.dealId).maybeSingle();
+      if (dealError) throw dealError;
+      if (!deal) throw new Error("Deal not found.");
+      const { proposeFeeOverride } = await import("@/lib/four-eyes-money.server");
+      return proposeFeeOverride(admin, context.userId, deal, data);
+    }
     const { error } = await admin
       .from("deals")
       .update({
@@ -339,7 +348,7 @@ export const setFeeOverride = createServerFn({ method: "POST" })
           : "Insight support applied a special fee offer",
       note: data.note,
     });
-    return { ok: true };
+    return { ok: true, pending: false };
   });
 
 export const postStaffMessage = createServerFn({ method: "POST" })

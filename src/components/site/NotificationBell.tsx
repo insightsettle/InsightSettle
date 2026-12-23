@@ -63,8 +63,15 @@ export function NotificationBell() {
               key={n.id}
               className={`border-b border-border/60 px-4 py-3 last:border-0 ${n.read_at ? "" : "bg-primary/5"}`}
             >
+              {n.kind === "party_message" && (
+                <p className="mb-1 inline-block rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  {text("From the other party · not from Insight", "من الطرف الآخر · ليست من إنسايت")}
+                </p>
+              )}
               <p className="text-sm font-medium">{logAr(n.title) ? text(n.title, logAr(n.title)!) : text(n.title)}</p>
-              {n.body && <p className="mt-1 text-xs text-muted-foreground">{logAr(n.body) ? text(n.body, logAr(n.body)!) : text(n.body)}</p>}
+              {/* F-14: a party's own words are shown as written (escaped by React), never translated or styled as Insight's. */}
+              {n.body && n.kind === "party_message" && <p data-no-localize className="mt-1 border-l-2 border-border pl-2 text-xs italic text-muted-foreground">{n.body}</p>}
+              {n.body && n.kind !== "party_message" && <p className="mt-1 text-xs text-muted-foreground">{logAr(n.body) ? text(n.body, logAr(n.body)!) : text(n.body)}</p>}
               <p className="mt-1 text-[11px] text-muted-foreground">{formatDate(n.created_at)}</p>
             </div>
           ))}

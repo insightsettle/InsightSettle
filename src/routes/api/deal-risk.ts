@@ -51,6 +51,10 @@ export const Route = createFileRoute("/api/deal-risk")({
           const isStaff = await isStaffUser({ supabase: authed, userId: userData.user.id });
           if (!isStaff)
             return Response.json({ error: "Insight staff only." }, { status: 403 });
+          // F-15: per-user hourly quota for AI calls.
+          const { allowRequest, LIMITS } = await import("@/lib/rate-limit.server");
+          if (!(await allowRequest(authed, userData.user.id, "ai:deal-risk", LIMITS.aiStaff)))
+            return Response.json({ error: `AI analysis is limited to ${LIMITS.aiStaff.limit} requests per hour. Please try again later.` }, { status: 429 });
 
           const parsed = inputSchema.safeParse(await request.json());
           if (!parsed.success)

@@ -221,6 +221,15 @@ export const settleTransaction = createServerFn({ method: "POST" })
       if (!tx || tx.kind !== "funding" || !["pending", "processing"].includes(tx.status))
         throw new Error("Only a pending funding can be declined with the testing tool.");
     }
+    // F-12: with a connected provider, one staff member can no longer mark a payout or refund as paid on their own:
+    // the confirmation becomes a proposal that a second, independent admin approves (Finance › Operations & approvals).
+    if (provider.connected && data.outcome === "succeeded") {
+      const { data: tx } = await admin.from("deal_transactions").select("id, kind, deal_id, status").eq("id", data.transactionId).maybeSingle();
+      if (tx && ["release", "refund"].includes(tx.kind) && ["pending", "processing"].includes(tx.status)) {
+        const { proposeSettlement } = await import("@/lib/four-eyes-money.server");
+        return proposeSettlement(admin, context.userId, tx, { providerRef: data.providerRef ?? null, reason: data.reason ?? null });
+      }
+    }
     return settleTransactionCore(admin, notify, { ...data, actorId: context.userId });
   });
 

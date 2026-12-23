@@ -295,7 +295,7 @@ function StaffDealPage() {
                   }
                   disabled={feeMutation.isPending || (!percent.trim() && !flat.trim())}
                 >
-                  Apply offer
+                  Propose offer
                 </Button>
                 <Button
                   variant="outline"
@@ -314,6 +314,13 @@ function StaffDealPage() {
                   Remove offer
                 </Button>
               </div>
+              <p className="mt-2 text-xs text-muted-foreground">
+                {text("A special fee offer is a fee waiver: it takes effect only after a second, independent admin approves it in Finance › Operations & approvals.", "العرض الخاص على الرسوم إعفاء منها: لا يسري إلا بعد اعتماد مدير ثانٍ مستقل في المالية › العمليات والموافقات.")}
+              </p>
+              {feeMutation.isSuccess && (feeMutation.data as { pending?: boolean } | undefined)?.pending && (
+                <p role="status" className="mt-2 text-sm text-primary">{text("Offer proposed. It waits for a second admin's approval.", "قُدّم العرض، وهو بانتظار اعتماد مدير ثانٍ.")}</p>
+              )}
+              {feeMutation.isError && <p role="alert" className="mt-2 text-sm text-destructive">{feeMutation.error instanceof Error ? feeMutation.error.message : "The offer could not be saved."}</p>}
               <p key={`charged-${effectiveFee}`} className="mt-3 text-sm">
                 {text("Fee charged to this deal", "الرسوم المحصلة لهذه الصفقة")}:{" "}
                 <b>

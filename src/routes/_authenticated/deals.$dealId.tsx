@@ -882,7 +882,8 @@ function OrdinaryDealPage() {
                       className={`rounded-md p-4 ${m.author_kind === "staff" ? "bg-primary/10" : "bg-muted"}`}
                     >
                       <div className="flex justify-between gap-3 text-xs">
-                        <b>{m.author_name}</b>
+                        {/* F-14: who wrote it is always explicit; only Insight staff messages carry the Insight label. */}
+                        <b>{m.author_kind === "staff" ? `Insight team · ${m.author_name}` : `${m.author_name} (deal party)`}</b>
                         <span className="text-muted-foreground">{formatDate(m.created_at)}</span>
                       </div>
                       <p className="mt-2 text-sm">{m.body}</p>

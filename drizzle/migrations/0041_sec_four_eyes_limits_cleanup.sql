@@ -1,0 +1,147 @@
+-- 0041 (security review 23 Dec 2026): four-eyes money controls, per-user rate limits, leftover cleanup.
+-- F-12  Fee waivers (special fee offers) and settlement confirmations become maker-checker proposals in finance_records:
+--       finance staff propose, a second, independent admin approves (assertIndependentApprover in the server, proposer
+--       never approves in this function). The approved fee offer is applied here, only while the deal awaits funding.
+-- F-14/F-15  Service-only per-user rate limit (AI endpoints, party notifications).
+-- F-10  The temporary marketing endpoint is removed in code; its job table is dropped and its bucket made private.
+-- F-23  sec_cron_secret_to_vault() moves the cron bearer secret out of cron.job into Supabase Vault (run by the founder
+--       after creating the Vault secret; see docs/finance-center/STATUS.md).
+-- Idempotent.
+
+-- F-12: new proposal kinds.
+alter table public.finance_records drop constraint if exists finance_records_kind_check;
+alter table public.finance_records add constraint finance_records_kind_check check (kind = any (array[
+  'provider_proposal', 'routing_proposal', 'approval', 'reconciliation_import', 'reconciliation_resolution', 'routing_simulation',
+  'export', 'price_book_proposal', 'routing_table_proposal', 'routing_mode_proposal', 'provider_profile_proposal',
+  'provider_jobs_proposal', 'provider_limits_proposal', 'credential_proposal', 'rejection', 'connection_test',
+  'fee_override_proposal', 'settlement_proposal']));
+
+create or replace function public.finance_append_record(_actor uuid, _kind text, _subject text, _payload jsonb, _reason text, _key uuid)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare result uuid; proposed public.finance_records; oldrecord public.finance_records; admin_role boolean; changed integer;
+  admin_proposal_kinds text[] := array['provider_proposal','routing_proposal','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal'];
+  money_proposal_kinds text[] := array['fee_override_proposal','settlement_proposal'];
+  proposal_kinds text[] := admin_proposal_kinds || money_proposal_kinds;
+begin
+admin_role := public.has_role(_actor,'admin') or public.has_role(_actor,'super_admin');
+if not (admin_role or public.has_role(_actor,'staff')) then raise exception 'Forbidden'; end if;
+if not admin_role and (public.has_role(_actor,'compliance') or (public.has_role(_actor,'support') and not public.has_role(_actor,'finance'))) then raise exception 'Finance capability required'; end if;
+if (_kind = any(admin_proposal_kinds) or _kind in ('approval','rejection','connection_test')) and not admin_role then raise exception 'Admin capability required'; end if;
+if length(trim(_reason))<3 or length(_reason)>2000 then raise exception 'Reason required'; end if;
+if octet_length(_payload::text)>500000 then raise exception 'Record too large'; end if;
+perform pg_advisory_xact_lock(hashtext(_actor::text||_key::text));
+select * into oldrecord from public.finance_records where actor_id=_actor and idempotency_key=_key;
+if found then if oldrecord.kind<>_kind or oldrecord.subject_id<>_subject or oldrecord.payload<>_payload or oldrecord.reason<>_reason then raise exception 'Idempotency conflict'; end if; return oldrecord.id; end if;
+if _kind in ('approval','rejection') then
+ select * into proposed from public.finance_records where id::text=_subject for update;
+ if not found or not (proposed.kind = any(proposal_kinds)) then raise exception 'Proposal missing'; end if;
+ if exists (select 1 from public.finance_records where subject_id=_subject and kind in ('approval','rejection')) then raise exception 'Proposal already decided'; end if;
+ if _kind='approval' and proposed.actor_id=_actor then raise exception 'Independent approver required'; end if;
+end if;
+if (_kind = any(proposal_kinds)) and (_payload->>'environment' is distinct from 'sandbox' or coalesce((_payload->>'live')::boolean,false)) then raise exception 'Live operations disabled'; end if;
+if _kind = 'fee_override_proposal' and (_payload->>'deal_id' is null or _payload->>'deal_id' <> _subject) then raise exception 'Fee proposal must name its deal'; end if;
+insert into public.finance_records(actor_id,kind,subject_id,payload,reason,idempotency_key) values(_actor,_kind,_subject,_payload,_reason,_key) returning id into result;
+if _kind='approval' and proposed.kind='routing_mode_proposal' then
+  update public.platform_settings set routing_mode = proposed.payload->>'mode', updated_at = now() where id = true;
+end if;
+if _kind='approval' and proposed.kind='fee_override_proposal' then
+  update public.deals set fee_override_percent = nullif(proposed.payload->>'percent','')::numeric,
+    fee_override_flat = nullif(proposed.payload->>'flat','')::numeric, fee_override_note = proposed.payload->>'note',
+    fee_override_by = proposed.actor_id
+    where id = (proposed.payload->>'deal_id')::uuid and status = 'pending_funding';
+  get diagnostics changed = row_count;
+  if changed = 0 then raise exception 'The deal is no longer waiting for funding, so its fee can no longer change'; end if;
+end if;
+if proposed.kind='credential_proposal' and _kind='approval' then
+  if proposed.payload->>'action' = 'remove' then
+    update public.finance_provider_credentials set status='removed' where provider=proposed.payload->>'provider' and environment=proposed.payload->>'credential_environment' and field=proposed.payload->>'field' and status='active';
+  else
+    update public.finance_provider_credentials set status='superseded' where provider=proposed.payload->>'provider' and environment=proposed.payload->>'credential_environment' and field=proposed.payload->>'field' and status='active';
+    update public.finance_provider_credentials set status='active' where proposal_id=proposed.id and status='pending';
+  end if;
+end if;
+if proposed.kind='credential_proposal' and _kind='rejection' then
+  update public.finance_provider_credentials set status='rejected' where proposal_id=proposed.id and status='pending';
+end if;
+perform public.staff_control_audit(_actor,'FINANCE_'||upper(_kind),'finance_records',result::text,null,_payload||jsonb_build_object('subject',_subject),_reason);
+return result; end $$;
+revoke all on function public.finance_append_record(uuid, text, text, jsonb, text, uuid) from public, anon, authenticated;
+grant execute on function public.finance_append_record(uuid, text, text, jsonb, text, uuid) to service_role;
+
+-- F-14 / F-15: per-user rate limit (sliding window), service-only.
+create table if not exists public.sec_rate_limit_events (
+  id bigserial primary key, user_id uuid not null, bucket text not null, created_at timestamptz not null default now());
+create index if not exists sec_rate_limit_events_lookup on public.sec_rate_limit_events (user_id, bucket, created_at desc);
+alter table public.sec_rate_limit_events enable row level security;
+revoke all on table public.sec_rate_limit_events from public, anon, authenticated;
+grant select, insert, delete on table public.sec_rate_limit_events to service_role;
+
+create or replace function public.sec_rate_limit_hit(_user uuid, _bucket text, _limit integer, _window_seconds integer)
+returns boolean language plpgsql security definer set search_path = public as $$
+begin
+  if _user is null or _bucket is null or _limit < 1 or _window_seconds < 1 then raise exception 'Invalid rate limit'; end if;
+  perform pg_advisory_xact_lock(hashtext('sec-rate:' || _user::text || ':' || _bucket));
+  if (select count(*) from public.sec_rate_limit_events
+      where user_id = _user and bucket = _bucket and created_at > now() - make_interval(secs => _window_seconds)) >= _limit then
+    return false;
+  end if;
+  insert into public.sec_rate_limit_events(user_id, bucket) values (_user, _bucket);
+  delete from public.sec_rate_limit_events where user_id = _user and bucket = _bucket and created_at < now() - interval '2 days';
+  return true;
+end $$;
+revoke all on function public.sec_rate_limit_hit(uuid, text, integer, integer) from public, anon, authenticated;
+grant execute on function public.sec_rate_limit_hit(uuid, text, integer, integer) to service_role;
+
+-- F-10: leftover marketing job table and public bucket (the bucket's files stay, but are no longer public).
+drop table if exists public.ad_media_jobs;
+do $$
+begin
+  if to_regclass('storage.buckets') is not null then
+    update storage.buckets set public = false where id = 'ad-media';
+  end if;
+end $$;
+
+-- F-23: move the cron bearer secret into Vault. Run once by the founder after creating the Vault secret:
+--   select vault.create_secret('<the cron secret>', 'insight_cron_secret');
+--   select public.sec_cron_secret_to_vault();
+create or replace function public.sec_cron_secret_to_vault(_secret_name text default 'insight_cron_secret')
+returns integer language plpgsql security definer set search_path = public as $$
+declare j record; n integer := 0; new_cmd text; has_secret boolean;
+  pattern text := '''\{"Authorization":"Bearer [^"]+"(,"Content-Type":"application/json")?\}''::jsonb';
+begin
+  if to_regclass('vault.decrypted_secrets') is null or to_regclass('cron.job') is null then
+    raise exception 'Supabase Vault and pg_cron are required';
+  end if;
+  execute 'select exists (select 1 from vault.decrypted_secrets where name = $1)' into has_secret using _secret_name;
+  if not has_secret then raise exception 'Create the Vault secret % first', _secret_name; end if;
+  for j in execute 'select jobid, command from cron.job where command ~ $1' using pattern loop
+    new_cmd := regexp_replace(j.command, pattern,
+      format('jsonb_build_object(''Authorization'', ''Bearer '' || (select decrypted_secret from vault.decrypted_secrets where name = %L), ''Content-Type'', ''application/json'')', _secret_name));
+    execute 'select cron.alter_job(job_id := $1, command := $2)' using j.jobid, new_cmd;
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+revoke all on function public.sec_cron_secret_to_vault(text) from public, anon, authenticated;
+
+-- F-14: a party's chat message is always recorded as a party message under the party's own profile name; only staff
+-- (server or admin) messages can carry the staff label.
+create or replace function public.sec_guard_party_message()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid(); profile_name text;
+begin
+  if uid is null or public.has_role(uid, 'admin') or public.has_role(uid, 'staff') then return new; end if;
+  select full_name into profile_name from public.profiles where id = uid;
+  new.author_id := uid;
+  new.author_kind := 'party';
+  new.author_name := left(coalesce(nullif(trim(profile_name), ''), nullif(trim(new.author_name), ''), 'Deal party'), 80);
+  return new;
+end $$;
+revoke execute on function public.sec_guard_party_message() from public, anon, authenticated;
+do $$
+begin
+  if to_regclass('public.deal_messages') is not null then
+    drop trigger if exists sec_guard_party_message on public.deal_messages;
+    create trigger sec_guard_party_message before insert on public.deal_messages for each row execute function public.sec_guard_party_message();
+  end if;
+end $$;

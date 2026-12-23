@@ -15,7 +15,7 @@ export type FinanceTransaction = { id:string; deal_id:string; deal_ref:string; b
 export type FinanceRecord = { id:string;actor_id:string;kind:string;subject_id:string;payload:any;reason:string;created_at:string };
 async function checked(query: PromiseLike<any>) { const r = await query; if (r.error) throw new Error(r.error.message); return r.data; }
 async function staff(context:any, capability:'read'|'finance'|'admin'='read') { const { requireStaffAccess } = await import('./staff-auth.server'); return requireStaffAccess(context,capability); }
-const PROPOSAL_KINDS=new Set(['provider_proposal','routing_proposal','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal']);
+const PROPOSAL_KINDS=new Set(['provider_proposal','routing_proposal','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal','fee_override_proposal','settlement_proposal']);
 async function append(db:any, context:any, kind:string, subject:string, payload:any, why:string, key:string) {
   // Every proposal path goes through here: a proposer's staff access must be at least 24 hours old.
   if(PROPOSAL_KINDS.has(kind)){ const { assertEstablishedProposer } = await import('./approver-independence.server'); await assertEstablishedProposer(db,context.userId); }
@@ -52,14 +52,17 @@ export const financeProposal = createServerFn({method:'POST'}).middleware([requi
 });
 export const financeApprove = createServerFn({method:'POST'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({id:z.string().uuid(),reason,key:z.string().uuid()}).parse(i)).handler(async({context,data})=>{
   const db=await staff(context,'admin');
-  const proposal=await checked(db.from('finance_records').select('kind,payload,actor_id,created_at').eq('id',data.id).maybeSingle());
+  const proposal=await checked(db.from('finance_records').select('id,kind,payload,actor_id,created_at,subject_id').eq('id',data.id).maybeSingle());
   // Independent approver: not the proposer, access at least 24h older than the proposal, no grant in its chain by the proposer.
   if(proposal){ const { assertIndependentApprover } = await import('./approver-independence.server'); await assertIndependentApprover(db,proposal.actor_id,context.userId,proposal.created_at); }
   if(proposal?.kind==='provider_profile_proposal'&&proposal.payload?.profile?.status==='archived'){
     const blockers=await archiveCheck(db,String(proposal.payload.provider));
     if(blockers.length)throw new Error(`Archive blocked: ${blockers.join('; ')}`);
   }
-  return {id:String(await append(db,context,'approval',data.id,{environment:'sandbox'},data.reason,data.key))};
+  const approvalId=String(await append(db,context,'approval',data.id,{environment:'sandbox'},data.reason,data.key));
+  // F-12: money proposals take effect only now, after the independent approval (the fee offer is applied by the database).
+  if(proposal?.kind==='fee_override_proposal'||proposal?.kind==='settlement_proposal'){ const { afterMoneyApproval } = await import('./four-eyes-money.server'); await afterMoneyApproval(db,context.userId,proposal); }
+  return {id:approvalId};
 });
 export const financeSimulate = createServerFn({method:'POST'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({rule:ruleSchema,amount,country:z.enum(['SA','BH','AE','KW','OM','QA']),currency,method:z.enum(['mada','credit_card','bank_transfer']),previousOutcome:z.enum(['none','failed_safe','unknown','succeeded']),reason,key:z.string().uuid()}).parse(i)).handler(async({context,data})=>{
   const db=await staff(context,'finance');
@@ -97,7 +100,7 @@ const priceRowSchema = z.object({ provider:providerCode, method:methodCode, coun
 const ruleRowSchema = z.object({ id:z.string().min(1).max(20), priority:z.number().int().min(0).max(100000), enabled:z.boolean(), dealType:z.enum(['goods','services','contracting','freelance','auction','any']).optional(), payerCountry:z.string().max(8).optional(), payInCurrency:z.string().max(8).optional(), method:z.union([methodCode,z.literal('any')]).optional(), payeeCountry:z.string().max(8).optional(), payoutCurrency:z.string().max(8).optional(), minAmount:z.number().nullable().optional(), maxAmount:z.number().nullable().optional(), maxHoldingDays:z.number().nullable().optional(), outsideSaudi:z.boolean().optional(), action:z.union([z.object({provider:providerCode}),z.object({strategy:z.literal('cheapest')})]) });
 async function routingState(db:any){
   const { effectiveConfig } = await import('./finance/price-book');
-  const records = await checked(db.from('finance_records').select('id,actor_id,kind,subject_id,payload,reason,created_at').in('kind',['approval','rejection','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal','connection_test']).order('created_at').limit(2000)) as FinanceRecord[];
+  const records = await checked(db.from('finance_records').select('id,actor_id,kind,subject_id,payload,reason,created_at').in('kind',['approval','rejection','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal','connection_test','fee_override_proposal','settlement_proposal']).order('created_at').limit(2000)) as FinanceRecord[];
   const settings = await checked(db.from('platform_settings').select('routing_mode,cross_provider_settlement').eq('id',true).single());
   return { records, ...effectiveConfig(records), mode: settings.routing_mode as 'simulated_only'|'price_book_sandbox', crossProviderSettlement: Boolean(settings.cross_provider_settlement) };
 }
