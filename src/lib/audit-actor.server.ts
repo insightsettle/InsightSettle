@@ -2,7 +2,7 @@
  * Audit attribution for server-side writes (security review F-08).
  * Server code writes with the service role, so auth.uid() is empty in the database and audit rows had no actor.
  * actorAdminClient(actorId) returns a service-role client whose requests carry the verified actor id and the end user's
- * IP address and user agent as headers. write_audit_log (migration 0040) reads them ONLY when the request is made with the
+ * IP address and user agent as headers. write_audit_log (migration 0056) reads them ONLY when the request is made with the
  * service role, so a browser cannot claim another actor by sending the header itself.
  * Only call it with an id the server has verified (context.userId after requireSupabaseAuth).
  */

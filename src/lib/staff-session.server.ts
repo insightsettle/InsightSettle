@@ -1,6 +1,6 @@
 /**
  * Server-side staff session checks (security review F-07, QA M3): absolute lifetime from the sign-in time in the token,
- * and inactivity tracked per Supabase session id in the database (sec_staff_session_touch, migration 0041). A staff
+ * and inactivity tracked per Supabase session id in the database (sec_staff_session_touch, migration 0057). A staff
  * token without a sign-in time or session id is treated as expired.
  */
 import { SESSION_LIMITS, STAFF_SESSION_EXPIRED, sessionTooOld } from "@/lib/session-policy";
@@ -17,7 +17,7 @@ export async function assertStaffSessionFresh(claims: any, db?: any) {
   if (error) {
     const code = String(error.code ?? "");
     if (code === "PGRST202" || code === "42883") {
-      console.warn("[staff-session] migration 0041 is not applied; server-side staff inactivity check skipped");
+      console.warn("[staff-session] migration 0057 is not applied; server-side staff inactivity check skipped");
       return;
     }
     throw new Error(STAFF_SESSION_EXPIRED);

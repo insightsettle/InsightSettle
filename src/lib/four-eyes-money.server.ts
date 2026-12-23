@@ -36,7 +36,7 @@ async function appendRecord(db: any, actorId: string, kind: string, subject: str
     _actor: actorId, _kind: kind, _subject: subject, _payload: payload, _reason: reason, _key: crypto.randomUUID(),
   });
   if (error) throw new Error(/finance_records_kind_check|Proposal|function/i.test(String(error.message))
-    ? "Four-eyes approval needs database migration 0041. Nothing was changed."
+    ? "Four-eyes approval needs database migration 0057. Nothing was changed."
     : String(error.message));
   return String(data);
 }
@@ -81,7 +81,7 @@ export async function afterMoneyApproval(db: any, approverId: string, proposal: 
     return;
   }
   if (proposal.kind === "refund_proposal") {
-    // The refund row was created with the approval (0041); confirm it like every other refund (simulated provider).
+    // The refund row was created with the approval (0057); confirm it like every other refund (simulated provider).
     const { data: refund, error } = await db.from("deal_transactions").select("id, status").eq("original_transaction_id", String(proposal.payload?.transaction_id))
       .eq("kind", "refund").in("status", ["pending", "processing"]).limit(1).maybeSingle();
     if (error) throw error;

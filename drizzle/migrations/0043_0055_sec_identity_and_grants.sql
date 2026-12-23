@@ -1,7 +1,9 @@
--- 0039 (security review 23 Dec 2026): identity assurance and direct-API grants.
+-- 0055 (security review 23 Dec 2026, journal idx 43): identity assurance and direct-API grants. Requires 0051
+-- (profiles.nationality_code; its rescreen trigger is kept) and 0053 (aal2 policies, server-only KYC review trigger).
 -- F-03  Business status is server-only: parties cannot set account_type (trigger + column grants); "verified business"
 --       (partner API, organising auctions) now needs an approved business verification (KYB), not only personal KYC.
--- F-04  Identity fields are locked once KYC is verified; a change needs a re-verification request (server function).
+-- F-04  Identity fields (including 0051's nationality_code) are locked once KYC is verified; a change needs a
+--       re-verification request (server function).
 -- F-05  Legacy direct-write policies removed: parties no longer insert deals, term versions or KYC records and admins no
 --       longer review KYC documents or update deals from the browser. Writes go through server functions.
 --       Kept (reviewed): business_profiles / payout_accounts own-row writes (triggers force pending / unverified and reset
@@ -36,7 +38,8 @@ begin
   if old.verification_status = 'verified' and (
        new.full_name is distinct from old.full_name or new.id_number is distinct from old.id_number
     or new.id_type is distinct from old.id_type or new.date_of_birth is distinct from old.date_of_birth
-    or new.nationality is distinct from old.nationality or new.country is distinct from old.country
+    or new.nationality is distinct from old.nationality or new.nationality_code is distinct from old.nationality_code
+    or new.country is distinct from old.country
     or new.address is distinct from old.address) then
     raise exception 'Your identity is verified, so these details are locked. Ask for re-verification to change them.';
   end if;
@@ -49,8 +52,9 @@ create trigger protect_profile_fields before insert or update on public.profiles
 -- Staff no longer edit other members' profiles from the browser (L3): staff changes go through audited server functions.
 drop policy if exists profiles_update_staff on public.profiles;
 -- Column-level grants: what a member may change on their own row (RLS still limits it to their own row).
+alter table public.profiles add column if not exists nationality_code text; -- added by 0051; kept here for ordering safety
 revoke update on public.profiles from anon, authenticated;
-grant update (full_name, phone, nationality, date_of_birth, id_type, id_number, address, country, organises_auctions)
+grant update (full_name, phone, nationality, nationality_code, date_of_birth, id_type, id_number, address, country, organises_auctions)
   on public.profiles to authenticated;
 
 -- F-03: staff (even admins) never verify their own business or bank account from the browser.
@@ -95,9 +99,9 @@ end $$;
 -- Members edit only their own payout account and business details; the staff branch of the policies is removed, so a
 -- staff change goes through a server function (verification: verifyPayoutAccount / verifyBusinessProfile, audited).
 drop policy if exists pa_upd on public.payout_accounts;
-create policy pa_upd on public.payout_accounts for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy pa_upd on public.payout_accounts for update to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 drop policy if exists bp_upd on public.business_profiles;
-create policy bp_upd on public.business_profiles for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy bp_upd on public.business_profiles for update to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 drop trigger if exists protect_payout_verified on public.payout_accounts;
 create trigger protect_payout_verified before insert or update on public.payout_accounts
   for each row execute function public.protect_payout_verified();

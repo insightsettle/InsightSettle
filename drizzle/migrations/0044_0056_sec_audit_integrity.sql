@@ -1,4 +1,4 @@
--- 0040 (security review 23 Dec 2026): audit integrity.
+-- 0056 (security review 23 Dec 2026, journal idx 44): audit integrity. Requires 0052 (retention guard) and 0053.
 -- F-08  Every audit row gets an actor where one is known: the signed-in user (auth.uid()), or, for writes made by the
 --       server with the service role, the verified staff/member id the server sends in the x-insight-actor header
 --       (trusted ONLY on service-role requests). The end user's IP address and user agent are recorded when known.
@@ -17,6 +17,7 @@ alter table public.audit_logs add column if not exists actor_source text;
 -- without storing it. A Vault secret named insight_audit_pepper takes precedence when it exists. Service-only.
 create table if not exists public.sec_audit_secret (id boolean primary key default true check (id), pepper text not null);
 alter table public.sec_audit_secret enable row level security;
+do $$ begin if to_regprocedure('public.apply_staff_aal2_policy(regclass)') is not null then perform public.apply_staff_aal2_policy('public.sec_audit_secret'); end if; end $$;
 revoke all on table public.sec_audit_secret from public, anon, authenticated;
 insert into public.sec_audit_secret(id, pepper)
   values (true, encode(sha256(convert_to(gen_random_uuid()::text || gen_random_uuid()::text || clock_timestamp()::text, 'UTF8')), 'hex'))

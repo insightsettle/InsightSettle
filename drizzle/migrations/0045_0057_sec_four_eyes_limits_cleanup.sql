@@ -1,4 +1,5 @@
--- 0041 (security review 23 Dec 2026): four-eyes money controls, per-user rate limits, leftover cleanup.
+-- 0057 (security review 23 Dec 2026, journal idx 45): four-eyes money controls, per-user rate limits, leftover cleanup.
+-- Requires 0050 (compliance_settings_proposal) and 0053 (apply_staff_aal2_policy).
 -- F-12  Fee waivers (special fee offers), settlement confirmations and refunds of payments confirmed on closed deals
 --       become maker-checker proposals in finance_records (at most one open proposal per item):
 --       finance staff propose, a second, independent admin approves (assertIndependentApprover in the server, proposer
@@ -11,18 +12,27 @@
 -- Idempotent.
 
 -- F-12: new proposal kinds.
-alter table public.finance_records drop constraint if exists finance_records_kind_check;
-alter table public.finance_records add constraint finance_records_kind_check check (kind = any (array[
-  'provider_proposal', 'routing_proposal', 'approval', 'reconciliation_import', 'reconciliation_resolution', 'routing_simulation',
-  'export', 'price_book_proposal', 'routing_table_proposal', 'routing_mode_proposal', 'provider_profile_proposal',
-  'provider_jobs_proposal', 'provider_limits_proposal', 'credential_proposal', 'rejection', 'connection_test',
-  'fee_override_proposal', 'settlement_proposal', 'refund_proposal']));
+-- Same NOT VALID technique as 0050: new rows are checked; kinds outside the list are reported, not rejected.
+do $$
+declare allowed text[] := array['provider_proposal','routing_proposal','approval','reconciliation_import','reconciliation_resolution','routing_simulation','export','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal','rejection','connection_test','compliance_settings_proposal','fee_override_proposal','settlement_proposal','refund_proposal'];
+  unknown text;
+begin
+  select string_agg(distinct kind, ', ') into unknown from public.finance_records where not (kind = any(allowed));
+  alter table public.finance_records drop constraint if exists finance_records_kind_check;
+  if unknown is null then
+    execute format('alter table public.finance_records add constraint finance_records_kind_check check (kind = any (%L::text[]))', allowed);
+  else
+    raise warning 'finance_records has kinds outside the known list (%); constraint added NOT VALID', unknown;
+    execute format('alter table public.finance_records add constraint finance_records_kind_check check (kind = any (%L::text[])) not valid', allowed);
+  end if;
+end $$;
 
+-- Same as 0050 (compliance_settings_proposal branch kept) plus the money proposal kinds.
 create or replace function public.finance_append_record(_actor uuid, _kind text, _subject text, _payload jsonb, _reason text, _key uuid)
 returns uuid language plpgsql security definer set search_path = public as $$
 declare result uuid; proposed public.finance_records; oldrecord public.finance_records; admin_role boolean; changed integer;
-  ftx public.deal_transactions; d public.deals;
-  admin_proposal_kinds text[] := array['provider_proposal','routing_proposal','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal'];
+  ftx public.deal_transactions; d public.deals; s jsonb;
+  admin_proposal_kinds text[] := array['provider_proposal','routing_proposal','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal','compliance_settings_proposal'];
   money_proposal_kinds text[] := array['fee_override_proposal','settlement_proposal','refund_proposal'];
   proposal_kinds text[] := admin_proposal_kinds || money_proposal_kinds;
 begin
@@ -57,6 +67,15 @@ end if;
 insert into public.finance_records(actor_id,kind,subject_id,payload,reason,idempotency_key) values(_actor,_kind,_subject,_payload,_reason,_key) returning id into result;
 if _kind='approval' and proposed.kind='routing_mode_proposal' then
   update public.platform_settings set routing_mode = proposed.payload->>'mode', updated_at = now() where id = true;
+end if;
+if _kind='approval' and proposed.kind='compliance_settings_proposal' then
+  s := coalesce(proposed.payload->'settings', '{}'::jsonb);
+  update public.platform_settings set
+    aml_rules = case when s ? 'aml_rules' then s->'aml_rules' else aml_rules end,
+    customer_mfa_release_threshold_sar = case when s ? 'customer_mfa_release_threshold_sar' then (s->>'customer_mfa_release_threshold_sar')::numeric else customer_mfa_release_threshold_sar end,
+    record_retention_years = case when s ? 'record_retention_years' then (s->>'record_retention_years')::integer else record_retention_years end,
+    updated_at = now()
+  where id = true;
 end if;
 if _kind='approval' and proposed.kind='fee_override_proposal' then
   update public.deals set fee_override_percent = nullif(proposed.payload->>'percent','')::numeric,
@@ -102,6 +121,8 @@ create table if not exists public.sec_rate_limit_events (
   id bigserial primary key, user_id uuid not null, bucket text not null, created_at timestamptz not null default now());
 create index if not exists sec_rate_limit_events_lookup on public.sec_rate_limit_events (user_id, bucket, created_at desc);
 alter table public.sec_rate_limit_events enable row level security;
+-- 0053 rule: every RLS table gets the staff two-step restrictive policy (no permissive policy exists: service only).
+do $$ begin if to_regprocedure('public.apply_staff_aal2_policy(regclass)') is not null then perform public.apply_staff_aal2_policy('public.sec_rate_limit_events'); end if; end $$;
 revoke all on table public.sec_rate_limit_events from public, anon, authenticated;
 grant select, insert, delete on table public.sec_rate_limit_events to service_role;
 
@@ -182,6 +203,7 @@ create table if not exists public.sec_staff_sessions (
   session_id text primary key, user_id uuid not null, first_seen timestamptz not null default now(),
   last_seen timestamptz not null default now(), expired_at timestamptz);
 alter table public.sec_staff_sessions enable row level security;
+do $$ begin if to_regprocedure('public.apply_staff_aal2_policy(regclass)') is not null then perform public.apply_staff_aal2_policy('public.sec_staff_sessions'); end if; end $$;
 revoke all on table public.sec_staff_sessions from public, anon, authenticated;
 grant select, insert, update, delete on table public.sec_staff_sessions to service_role;
 

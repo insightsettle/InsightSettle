@@ -21,7 +21,7 @@ const SCHEMA = `
   CREATE FUNCTION public.has_role(_user_id uuid, _role public.app_role) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public
     AS $$ SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id=_user_id AND role=_role) $$;
   CREATE TABLE public.profiles (id uuid PRIMARY KEY, full_name text, phone text, verification_status text DEFAULT 'pending', nationality text,
-    date_of_birth date, id_type text, id_number text, address text, country text, account_type text DEFAULT 'individual',
+    date_of_birth date, id_type text, id_number text, address text, country text, nationality_code text, account_type text DEFAULT 'individual',
     account_state text DEFAULT 'active', organises_auctions boolean DEFAULT false);
   CREATE TABLE public.business_profiles (user_id uuid PRIMARY KEY, legal_name text, registration_number text, country text, tax_number text,
     authorized_person text, verification_status text DEFAULT 'pending');
@@ -118,9 +118,10 @@ describe("0039 identity and grants (PGlite, real migration)", () => {
     await expect(as(MEMBER, `UPDATE profiles SET full_name='Someone Else' WHERE id='${MEMBER}'`)).rejects.toThrow(/locked/);
     await expect(as(MEMBER, `UPDATE profiles SET id_number='9999999999' WHERE id='${MEMBER}'`)).rejects.toThrow(/locked/);
     await expect(as(MEMBER, `UPDATE profiles SET country='BH' WHERE id='${MEMBER}'`)).rejects.toThrow(/locked/);
+    await expect(as(MEMBER, `UPDATE profiles SET nationality_code='SY' WHERE id='${MEMBER}'`)).rejects.toThrow(/locked/);
     await as(MEMBER, `UPDATE profiles SET phone='+966500000001' WHERE id='${MEMBER}'`);
     // While pending (after a re-verification request, done by the server), the member can edit them again.
-    await as(OTHER, `UPDATE profiles SET full_name='Other Member Corrected', id_number='1000000003' WHERE id='${OTHER}'`);
+    await as(OTHER, `UPDATE profiles SET full_name='Other Member Corrected', id_number='1000000003', nationality_code='BH' WHERE id='${OTHER}'`);
     expect(await one(`SELECT full_name FROM profiles WHERE id='${OTHER}'`)).toEqual({ full_name: "Other Member Corrected" });
   });
 
