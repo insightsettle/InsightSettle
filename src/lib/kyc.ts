@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { recordKycDocument, reviewKycDocumentAsStaff } from "@/lib/kyc.functions";
 
 export type KycDocument = {
   id: string;
@@ -39,13 +40,8 @@ export async function uploadKycDocument(file: File, docType: string) {
   const upload = await supabase.storage.from("kyc-documents").upload(path, file, { upsert: false });
   if (upload.error) throw upload.error;
 
-  const { error } = await supabase.from("kyc_documents").insert({
-    user_id: uid,
-    doc_type: docType,
-    file_path: path,
-    file_name: safeName,
-  });
-  if (error) throw error;
+  // F-05: the document row is written by the server (always pending), never directly from the browser.
+  await recordKycDocument({ data: { docType, filePath: path, fileName: safeName } });
 }
 
 export async function deleteKycDocument(doc: KycDocument) {
@@ -77,15 +73,6 @@ export async function reviewKycDocument(input: {
   status: "approved" | "rejected";
   note: string;
 }) {
-  const { data: auth } = await supabase.auth.getUser();
-  const { error } = await supabase
-    .from("kyc_documents")
-    .update({
-      status: input.status,
-      review_note: input.note || null,
-      reviewed_by: auth.user?.id ?? null,
-      reviewed_at: new Date().toISOString(),
-    })
-    .eq("id", input.id);
-  if (error) throw error;
+  // F-05 / F-08: reviewed through the staff guard on the server and attributed to the reviewer.
+  await reviewKycDocumentAsStaff({ data: input });
 }

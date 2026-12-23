@@ -82,12 +82,22 @@ export const setVerificationStatus = createServerFn({ method: "POST" })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
-    const admin = await assertStaff(context, "support");
+    const admin = (await assertStaff(context, "support")) as any;
+    if (data.userId === context.userId) throw new Error("You cannot change your own verification status. Ask another staff member.");
+    const { data: before, error: readError } = await admin.from("profiles").select("verification_status").eq("id", data.userId).maybeSingle();
+    if (readError) throw readError;
+    if (!before) throw new Error("Member not found.");
     const { error } = await admin
       .from("profiles")
       .update({ verification_status: data.status })
       .eq("id", data.userId);
     if (error) throw error;
+    // F-08: an explicit, attributed record of who changed a member's KYC status and when.
+    const { error: auditError } = await admin.from("audit_logs").insert({
+      user_id: context.userId, action: "KYC_STATUS_SET", entity: "profiles", entity_id: data.userId,
+      old_value: { verification_status: before.verification_status }, new_value: { verification_status: data.status },
+    });
+    if (auditError) throw auditError;
     return { ok: true };
   });
 

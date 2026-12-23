@@ -97,78 +97,8 @@ export async function getDealByRef(ref: string) {
   return (data ?? null) as DealRow | null;
 }
 
-export async function createDeal(input: {
-  title: string;
-  description: string;
-  amount: number;
-  currency: string;
-  role: "buyer" | "seller";
-  counterpartyEmail: string;
-  dueAt: string | null;
-  feePayer: FeePayer;
-  inspectionDays: number;
-  shippingRequired: boolean;
-  quantity?: number;
-  unitPrice?: number | null;
-  supplierCountry?: string | null;
-  deliveryCountry?: string | null;
-  shippingResponsibility?: "seller" | "buyer" | "none";
-  acceptanceCriteria?: string;
-  refundConditions?: string;
-  cancellationConditions?: string;
-  autoRelease?: boolean;
-}) {
-  const { data: auth } = await supabase.auth.getUser();
-  const uid = auth.user?.id;
-  if (!uid) throw new Error("You need to sign in first.");
-
-  const { data, error } = await supabase
-    .from("deals")
-    .insert({
-      title: input.title,
-      description: input.description,
-      amount: input.amount,
-      currency: input.currency,
-      created_by: uid,
-      buyer_id: input.role === "buyer" ? uid : null,
-      seller_id: input.role === "seller" ? uid : null,
-      counterparty_email: input.counterpartyEmail || null,
-      due_at: input.dueAt,
-      fee_payer: input.feePayer,
-      inspection_days: input.inspectionDays,
-      shipping_status: input.shippingRequired ? "preparing" : "not_required",
-      terms_status: "pending",
-      quantity: input.quantity ?? 1,
-      unit_price: input.unitPrice ?? null,
-      supplier_country: input.supplierCountry || null,
-      delivery_country: input.deliveryCountry || null,
-      shipping_responsibility: input.shippingResponsibility ?? "seller",
-      acceptance_criteria: input.acceptanceCriteria || null,
-      refund_conditions: input.refundConditions || null,
-      cancellation_conditions: input.cancellationConditions || null,
-      auto_release_enabled: input.autoRelease ?? true,
-    } as any)
-    .select("*")
-    .single();
-  if (error) throw error;
-
-  await supabase.from("deal_events").insert({
-    deal_id: data.id,
-    actor_id: uid,
-    title: "Deal created and invitation link generated",
-    note: `Fee: ${input.feePayer} · inspection period: ${input.inspectionDays} day(s)`,
-  });
-
-  await supabase.from("deal_term_versions").insert({
-    deal_id: data.id,
-    version: 1,
-    snapshot: termsSnapshot(data as unknown as DealRow),
-    note: "Initial terms",
-    created_by: uid,
-  });
-
-  return data as unknown as DealRow;
-}
+// Deals are created only by the server (createTypedDeal in deal-milestones.functions.ts); the legacy browser insert was
+// removed with its RLS policy (security review F-05).
 
 export function termsSnapshot(d: DealRow) {
   return {

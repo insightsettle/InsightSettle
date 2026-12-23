@@ -274,6 +274,13 @@
       "when": 1798024057157,
       "tag": "0038_sec_money_races",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1798024650341,
+      "tag": "0039_sec_identity_and_grants",
+      "breakpoints": true
     }
   ]
 }

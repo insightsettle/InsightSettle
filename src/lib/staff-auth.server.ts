@@ -37,6 +37,7 @@ export async function requireStaffAccess(ctx: StaffCtx, capability: StaffCapabil
     const level = await staffLevelFor(ctx);
     if (!levelAllows(level, capability)) throw new Error(CAPABILITY_DENIED[capability]);
   }
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  return supabaseAdmin;
+  // F-08: staff writes carry the staff member's id (and request IP / user agent) into the audit trail.
+  const { actorAdminClient } = await import("@/lib/audit-actor.server");
+  return actorAdminClient(ctx.userId);
 }
