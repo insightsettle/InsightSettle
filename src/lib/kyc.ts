@@ -1,5 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
-import { recordKycDocument, reviewKycDocumentAsStaff } from "@/lib/kyc.functions";
+import { recordKycDocument } from "@/lib/kyc.functions";
 
 export type KycDocument = {
   id: string;
@@ -44,10 +44,14 @@ export async function uploadKycDocument(file: File, docType: string) {
   await recordKycDocument({ data: { docType, filePath: path, fileName: safeName } });
 }
 
+/**
+ * Withdraws an unreviewed upload. The record row goes first: if the database refuses (reviewed documents are retained,
+ * migration 0052), the file is kept, so retained evidence is never removed by a failed withdrawal.
+ */
 export async function deleteKycDocument(doc: KycDocument) {
-  await supabase.storage.from("kyc-documents").remove([doc.file_path]);
   const { error } = await supabase.from("kyc_documents").delete().eq("id", doc.id);
   if (error) throw error;
+  await supabase.storage.from("kyc-documents").remove([doc.file_path]);
 }
 
 export async function kycDocumentUrl(path: string) {
@@ -58,21 +62,4 @@ export async function kycDocumentUrl(path: string) {
   return data.signedUrl;
 }
 
-/** Staff view: every submitted document. */
-export async function listAllKycDocuments() {
-  const { data, error } = await supabase
-    .from("kyc_documents")
-    .select("*")
-    .order("created_at", { ascending: false });
-  if (error) throw error;
-  return (data ?? []) as KycDocument[];
-}
-
-export async function reviewKycDocument(input: {
-  id: string;
-  status: "approved" | "rejected";
-  note: string;
-}) {
-  // F-05 / F-08: reviewed through the staff guard on the server and attributed to the reviewer.
-  await reviewKycDocumentAsStaff({ data: input });
-}
+// Staff review moved to src/lib/kyc-review.functions.ts (server functions behind the staff guard).

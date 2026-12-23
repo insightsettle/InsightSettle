@@ -9,7 +9,7 @@ import { DEAL_FILE_TYPES, dealFileProblem, VIDEO_MAX_BYTES } from "./upload-poli
  * Security review F-03 (KYB bypass), F-04 (identity locked after KYC), F-05 (legacy direct writes), F-21 (has_role
  * oracle), F-22 (broad grants). Runs the real migration 0039 on PGlite with Supabase-like roles and auth.uid().
  */
-const MIGRATION = readFileSync(new URL("../../drizzle/migrations/0039_sec_identity_and_grants.sql", import.meta.url), "utf8");
+const MIGRATION = readFileSync(new URL("../../drizzle/migrations/0043_0055_sec_identity_and_grants.sql", import.meta.url), "utf8");
 const MEMBER = "00000000-0000-0000-0000-00000000000a", OTHER = "00000000-0000-0000-0000-00000000000b", ADMIN = "00000000-0000-0000-0000-00000000000c";
 const SCHEMA = `
   CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;

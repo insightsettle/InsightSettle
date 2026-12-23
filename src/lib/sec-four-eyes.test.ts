@@ -8,7 +8,7 @@ import { cleanExcerpt, partyNotice, STAFF_ALERT_EVENTS } from "./party-notice";
 import { bearerMatches } from "./secret-compare.server";
 
 /** Security review F-12 (four-eyes fee waivers), F-14 (party messages), F-15 (rate limit), F-10 / F-23 (cleanup). */
-const MIGRATION = readFileSync(new URL("../../drizzle/migrations/0041_sec_four_eyes_limits_cleanup.sql", import.meta.url), "utf8");
+const MIGRATION = readFileSync(new URL("../../drizzle/migrations/0045_0057_sec_four_eyes_limits_cleanup.sql", import.meta.url), "utf8");
 const FINANCE = "00000000-0000-0000-0000-0000000000f1", ADMIN_A = "00000000-0000-0000-0000-0000000000a1", ADMIN_B = "00000000-0000-0000-0000-0000000000a2";
 const MEMBER = "00000000-0000-0000-0000-0000000000b1", DEAL = "00000000-0000-0000-0000-0000000000d1";
 const SCHEMA = `

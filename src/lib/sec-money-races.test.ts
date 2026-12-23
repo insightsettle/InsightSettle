@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
  * CANCEL_RACE_DATABASE_URL) points to a disposable LOCAL PostgreSQL, on independent concurrent sessions.
  */
 const file = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
-const MIGRATION = () => file("../../drizzle/migrations/0038_sec_money_races.sql");
+const MIGRATION = () => file("../../drizzle/migrations/0042_0054_sec_money_races.sql");
 const SCHEMA = `
   CREATE TABLE public.deals (id uuid PRIMARY KEY, ref text NOT NULL UNIQUE, status text NOT NULL, deal_type text DEFAULT 'goods', amount numeric, currency text,
     buyer_id uuid, seller_id uuid, shipped_at timestamptz, shipping_status text DEFAULT 'preparing', shipping_tracking text, refunded_amount numeric DEFAULT 0,

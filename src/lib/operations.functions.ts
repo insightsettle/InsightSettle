@@ -193,11 +193,13 @@ export const resolveDisputeCase = createServerFn({ method: "POST" })
         refund = roundMoney(Number(m.amount) - tx.gross, deal.currency);
       }
       if (refund > 0) {
-        const { data: r } = await db.from("deal_transactions").insert({
+        const { data: r, error: refundError } = await db.from("deal_transactions").insert({
           deal_id: deal.id, kind: "refund", milestone_id: m.id, amount: refund, currency: deal.currency, status: "processing",
           provider: "manual", note: `Dispute decision: ${data.note}`.slice(0, 500), created_by: context.userId,
           idempotency_key: `${deal.ref}-M${m.seq}-REFUND-${dispute.id.slice(0, 8)}`,
         }).select("id").single();
+        // e.g. a refund frozen by a confirmed compliance match (database guard): report it instead of crashing on r.id.
+        if (refundError || !r) throw new Error(refundError?.message ?? "The refund could not be recorded.");
         ids.unshift(r.id);
       }
       await db.from("disputes").update({
@@ -311,14 +313,23 @@ export const cancelDeal = createServerFn({ method: "POST" })
       throw new Error("The item has shipped, so the deal can no longer be cancelled. Open a dispute instead.");
 
     if (deal.status === "pending_funding") {
-      // F-11: one locked database call re-checks the status and any payment in progress before cancelling.
+      // F-11 + AML: cancel and refund in ONE locked database step (aml_cancel_pending_deal): the deal row and its funding
+      // rows are locked, a payment still being confirmed refuses the cancel, and a refund frozen by a confirmed compliance
+      // match leaves the deal as it is (staff are alerted).
       const { cancelUnfundedDeal } = await import("@/lib/money-guards.server");
-      const { refundId } = await cancelUnfundedDeal(db, {
+      const result = await cancelUnfundedDeal(db, {
         dealId: deal.id, ref: deal.ref, actorId: context.userId, staff: false, note: "Full refund after cancellation",
       });
+      if (result.status === "refund_frozen") {
+        await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Cancellation requested — paused for review", note: data.reason });
+        await notify.notifyUsers(db, { dealId: deal.id, title: `Cancellation paused for compliance review — ${deal.ref}`, body: "A party asked to cancel; the refund is frozen by a confirmed compliance match. Decide with the compliance officer (AML queue: refund only).", kind: "system", recipients: await notify.staffUserIds(db) });
+        const { MONEY_HOLD_MESSAGE } = await import("./aml/cases");
+        throw new Error(MONEY_HOLD_MESSAGE);
+      }
+      const refundIds = result.refundIds;
       await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Deal cancelled", note: data.reason });
       await notify.notifyDealParties(db, deal.id, { title: `Deal ${deal.ref} was cancelled`, body: data.reason, kind: "deal" });
-      if (refundId) await simConfirm(db, notify, [refundId]);
+      if (refundIds.length) await simConfirm(db, notify, refundIds);
       return { status: "cancelled" as const };
     }
 

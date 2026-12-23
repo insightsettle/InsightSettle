@@ -240,6 +240,139 @@ QA round 3 (X4): the approval check also walks the PROPOSER's grant chain the sa
 
 **Migrations 0042 and 0043 are NOT applied.** Journal entries idx 30/31 and snapshots were added like 0041 (`drizzle-kit check` passes). The hosted database records drizzle migrations in `drizzle.__drizzle_migrations` (latest: 0041). Migrations 0031–0040 have no journal entry or record there, so they were applied by Lovable's agent outside the drizzle journal; no workflow in this repo applies migrations. Nothing shows that a GitHub sync applies them automatically. After merging, apply 0042 then 0043 deliberately (ask Lovable to apply the pending drizzle migrations, or run `drizzle-kit migrate` with `LOVABLE_DB_MIGRATION_URL`), then check: no INSERT/DELETE policy on `user_roles`, `staff_set_level` exists, and stored payloads have no `token`.
 
+## AML controls, two-step verification and record retention (23 Dec 2026, branch `feat/aml-and-mfa`)
+
+Context: a Bahraini bank asked for AML controls and strong cybersecurity. Framing kept from the founder docs: the licensed partner (bank or PSP) holds the funds and owns the AML/CFT programme; Insight collects data, screens, flags, and gives the partner and staff evidence and case tools. Filing with the Financial Intelligence Unit is decided by the responsible compliance officer, never by Insight; the UI says "for review by the compliance officer" / "prepared (not filed)". No UI text says Insight is licensed, regulated or compliant. Fees, D-66, four-eyes, one provider per deal, D-68 and test-mode-only Moyasar are unchanged.
+
+### Two-step verification (TOTP, Supabase Auth MFA)
+| Item | Status |
+|---|---|
+| Staff guard | `requireStaffAccess` refuses any session whose verified JWT `aal` is not `aal2` (restores SEC-1, removed under D-11/D-62). Every staff, finance and approval server function goes through it. Staff read fallbacks (fee invoice, FX quote, `/api/deal-risk`) use `isStaffWithMfa`. |
+| Rollout without lockout | Console shows ONLY the enrolment screen while a staff member has no verified factor; only the code screen with a factor and an aal1 session. Deep console URLs redirect to `/console` until aal2. |
+| Recovery | Console → System → Security: one admin proposes a reset with a reason (≥ 10 chars), a different independent admin approves (`assertIndependentApprover` + database four-eyes), the server removes the factor through the Auth admin API; audited (`MFA_RESET_*`). Needs migration 0050. |
+| Customers | Optional "Extra protection" in Account & verification. Once on, the app asks for the code at sign-in and funding/release need aal2. `platform_settings.customer_mfa_release_threshold_sar` (default NULL = off) can require aal2 for releases above an amount; changed only by an approved compliance-settings proposal. |
+
+### AML screening (provider-agnostic)
+- `ScreeningProvider` interface (`src/lib/aml/screening.ts`): `localListProvider` (Arabic/Latin normalised fuzzy names, threshold 0.88 by default, date-of-birth adjustment; categories sanctions, PEP, internal watchlist; high-risk countries are flags) and `externalVendorStub` (NOT CONNECTED, never reports clear, never trusted alone).
+- Lists: staff admins upload CSV (`name,category,country,aliases,date_of_birth,reference`; ≤ 5,000 rows, ≤ 2 MB); replace deactivates previous entries, never deletes; every upload audited (`AML_LIST_UPLOAD`, SHA-256). No real sanctions data is shipped.
+- Runs on: identity, business and payout verification by staff (stops on a potential match), funding acceptance (parties never screened), every buyer release and milestone approval (both parties rescreened), and the 10-minute job (`/api/public/auto-release`: onboarding screening of new parties, periodic rescreen by risk rating). A match staff already discounted (same entry and name) is recorded but not raised again.
+- Results `clear` / `potential_match`; only two staff members turn a potential match into `confirmed_match` or discount it.
+- Money hold: a potential or confirmed match opens one case with `holds_money`; funding, release and payout confirmation are refused in the server (`amlMoneyGate`) and in the database (`guard_money_during_aml_hold`; `run_auto_release` skips such deals). Refunds are not blocked. Customer message gives no detail (no tipping off).
+
+### Transaction monitoring → alerts → cases
+- Nine rules (`src/lib/aml/rules.ts`): large deal (SAR equivalent or per-currency), velocity, structuring, repeat counterparties, high-risk cross-border, new account high amount, repeated failed payments, quick refund after funding, payout name mismatch. Thresholds in `platform_settings.aml_rules`, changed only through an approved `compliance_settings_proposal` (second admin, `assertIndependentApprover`). Alerts are idempotent (dedupe key).
+- Console → Customers → AML queue: Overview (KPIs, providers, risk ratings with EDD prompts, settings proposals), Alerts (open a case for one party's alerts), Cases (assign, notes, https evidence links, status open/under review/escalated, decisions discount / confirm match / close / lift hold under four-eyes in the database, prepare case file), Lists.
+- "Prepare suspicious-activity report" compiles parties, deals, transactions, ledger, timeline, documents, screenings, alerts and notes into JSON (SHA-256, PDF view); recorded in `aml_case_files` with status `prepared_not_filed` only.
+- Support-only staff cannot see AML data (they talk to customers).
+
+### Customer risk rating (staff only)
+Low/medium/high from KYC status, country, PEP flag, deal sizes and alerts (`src/lib/aml/risk-rating.ts`); high = EDD required; rescreen every 365/180/30 days (configurable).
+
+### Record retention
+- `RECORD_RETENTION_YEARS = 10` (`src/lib/aml/retention.ts`) and `platform_settings.record_retention_years` (default 10, CHECK 10–30, approved proposal only), counted from the end of the relationship (only `account_state = 'closed'` ends it).
+- Migration 0052 refuses DELETE/TRUNCATE of deals and their transactions, ledger, invoices, events, disputes, evidence and attachments, KYC documents, profiles, business profiles, payout accounts, audit logs and all AML tables during retention; TRUNCATE revoked from browsers. Deleting an auth user therefore fails while records are retained: account deletion requests are handled as closure.
+- Exceptions: the sandbox demo reset (`insight.demo_reset` flag; remove before live operations) and withdrawing an identity upload that was never reviewed.
+- Found and fixed: customers could delete their own reviewed identity files from storage (policy now limited to unreviewed uploads), and the client deleted the file before the record.
+- Checked: there is no customer data-export or deletion flow yet; `interest_register` deletions (prospects, no relationship) are not retained records.
+
+### Security hardening
+Every response gets HSTS (https), nosniff, Referrer-Policy, Permissions-Policy, enforced `frame-ancestors`/`base-uri`/`object-src` (and X-Frame-Options DENY on insightsettle.com), plus a report-only full CSP. Best-effort per-instance rate limits on the payment return, card webhook, AI staff endpoints, `/api/v1` and server functions (429 + Retry-After). A durable edge rate limit is still needed.
+
+### Migrations (files only, NOT applied)
+| File | Journal | Content |
+|---|---|---|
+| `0038_0050_mfa_reset_and_compliance_settings.sql` | idx 38 | `mfa_reset_requests`, settings columns, `compliance_settings_proposal` in `finance_append_record` |
+| `0039_0051_aml_screening_monitoring_cases.sql` | idx 39 | AML tables, RLS, guards, case functions, money hold, auto-release patch |
+| `0040_0052_record_retention_guard.sql` | idx 40 | retention guard, TRUNCATE revoke, KYC storage delete policy |
+
+Generated with `drizzle-kit generate --custom` after the `0037_0049_apply_pending_noop` entry (the `00NN_` prefix is the journal position, the second number the planned migration number). `drizzle-kit check` passes. Apply in order 0050 → 0051 → 0052 (ask Lovable to apply pending drizzle migrations, or `drizzle-kit migrate` with `LOVABLE_DB_MIGRATION_URL`). Until applied: staff two-step is already enforced (no migration needed), AML gates are skipped with a warning (money flows unchanged), console pages say "not installed".
+
+**Before merging:** every staff account must be able to enrol an authenticator app (the console asks on next sign-in); check that MFA (TOTP) is enabled in the project's auth settings.
+
+### Tests
+`mfa.test.ts`, `aml/aml.test.ts`, `aml-gates.test.ts`, `compliance-migrations.test.ts` (real 0047/0048/0050/0051/0052 on PGlite, twice), `http-security.test.ts`.
+
+### Needs a human or a vendor
+- External sanctions/PEP list subscription and its adapter (World-Check, ComplyAdvantage or similar) and the right to use any uploaded list.
+- Appointment of a compliance officer (MLRO) and the partner's written AML/CFT responsibilities; calibration of thresholds.
+- Registration with the Financial Intelligence Unit (by the licensed party / compliance officer) and the filing procedure.
+- External penetration test; durable edge rate limiting; enforcing the full CSP after reviewing report-only violations.
+- Beneficial-owner fields do not exist in onboarding yet (the authorised person is screened).
+
+### QA round 1 fixes (23 Dec 2026, same branch)
+| Finding | Fix |
+|---|---|
+| C1 two-step only in server functions | Migration `0041_0053_staff_aal2_rls.sql`: one RESTRICTIVE policy `staff_requires_aal2` on every RLS table in `public` and on `storage.objects`: a staff session (admin/super_admin/staff) needs `aal = aal2` in its JWT. Customers, anon and service role unchanged. Checked on real PostgreSQL with the hosted policies: an aal1 admin can no longer read AML/KYC rows, change a verified IBAN, edit fee rules or approve documents; aal2 can; customers keep their access. New tables must call `apply_staff_aal2_policy('public.<table>')`. Console identity review now runs on the server (`src/lib/kyc-review.functions.ts`). |
+| H1 held organiser aborted auto-release | `aml_deal_on_hold` (buyer, seller, any split beneficiary) is used by the money guard and patched into `run_auto_release` (case-insensitive match, also works on a later rewrite of the function; re-run the block after any migration that replaces it). `heldDealIds` counts split beneficiaries; each simulated confirmation runs in its own try/catch. |
+| H2 AML rows in Staff history | AML tables write minimal audit rows (ids, action, actor). `listAuditLog` hides AML tables and `AML_*` actions from staff without AML access (support level). |
+| H3 false positives | A money hold needs a STRONG match: score ≥ 0.95 (`holdThreshold`), every listed token ≥ 0.9, no contradicting date of birth or nationality, and a corroborating identifier (same DOB or nationality) or a full same-script name of 3+ tokens; or the same DOB with score ≥ 0.85. Weaker matches (≥ 0.88) create a `screening_review` alert without a hold. PEP matches never hold (enhanced due diligence instead). Cross-script token scores are capped by skeleton length (≤ 2 consonants: 0.8; 3: 0.9; else 0.95). Calibration test with QA's 40 fictional entries and 1,400 fictional customers: 0 holds when DOBs differ; 1 hold (0.07%) and 166 review alerts (11.9%) when no DOB exists anywhere; every same-name + same-DOB case holds, including one Arabic spelling. |
+| M1/M2 re-raised decisions | Decided matches (discounted or confirmed) are keyed by list code + normalised listed name + screened name, so a list replace or a lifted hold is not undone; only a new or different match holds again. |
+| M3/M4 step-up gaps, card payments while held | `approveMilestone` and `getCheckoutSession` check two-step (extra protection / amount setting); the checkout also calls `amlMoneyGate` before any payment is created (`mode: "paused"`). Extra-protection copy now says exactly what is enforced. |
+| M5 lockout | A staff member may request a reset of their OWN factor from the two-step screen ("I lost my authenticator", allowed at aal1); an admin who is neither proposer nor target approves, so two admins are enough. Customer resets: support-capable staff propose, an admin approves. After an approved reset the target's sessions are revoked (`revoke_user_sessions`; already issued access tokens expire within the JWT lifetime). |
+| M6 support saw match details | Staff without AML access get "Verification is paused for review by the compliance team". |
+| M7 list upload | One database function per change (`aml_list_stage`): append applies at once; replace and deactivate are proposals applied atomically by a second admin (`aml_list_decide`). The service role can no longer write list tables directly. |
+| M8 refunds on confirmed matches | Refunds are refused while a CONFIRMED match is on hold (pending the compliance officer); allowed for potential matches and after an approved lift-hold. |
+| LOW | Subject of a case cannot propose/approve on it; the service role has no direct UPDATE/INSERT on `aml_cases` (changes only through definer functions: create, assign, status, propose, decide), so the decision flag cannot be used from a plain session; relationship end = no open deal and the last activity (closure or last change); `mfa_reset_requests` retained; fail-open only when `aml_installed()` (to_regclass) says the tables are absent; MfaGate retries a failed lookup (customers are never blocked by it); Arabic copy fixed (قضية/القضايا, step-up wording, ی/ک normalised); 0050 adds the kind constraint NOT VALID if unknown kinds exist; web CI also runs on pull requests. No internal CSP report endpoint exists, so report-only CSP has no report URI. |
+
+### Break-glass for staff two-step (only if every admin is locked out)
+1. In Lovable Cloud → Project Settings → Secrets set `STAFF_MFA_REQUIRED=off` (server functions stop requiring aal2; every use is logged as `BREAK-GLASS`).
+2. If someone must use the console's direct database reads, in the database SQL editor run `UPDATE platform_settings SET staff_mfa_break_glass_until = now() + interval '1 hour' WHERE id;` (database policies accept aal1 staff until then; it expires by itself).
+3. Enrol or reset the factors (Console → Security), then remove the secret and run `UPDATE platform_settings SET staff_mfa_break_glass_until = NULL WHERE id;`.
+4. Record who did it and why in the incident log.
+
+### Retention notes
+- Relationship end: any open deal = active. Otherwise the latest of profile change, last deal change and last AML case change (account closure or last activity).
+- Deleting a user from the database dashboard cascades to `profiles` and is refused while records are retained; close the account instead.
+- No application code deletes audit rows. (PR #4 adds an append-only audit trigger with a `insight.retention_purge` session flag; any future purge job must set it inside a server-only function.)
+
+### Before merging
+- Enable TOTP MFA in Lovable Cloud → Auth (factor enrolment and verification) before merging; otherwise staff cannot enrol and the console stays on the enrolment screen.
+- Merge order: PR #3 (this branch) first, then PR #4 on top of it; PR #4's migrations are regenerated as journal 42+. PR #4 rewrites `run_auto_release`: after its migration, re-run the auto-release block of 0051 (it matches the new function and inserts the AML skip).
+
+### QA round 2 fixes (23 Dec 2026, same branch)
+| Finding | Fix |
+|---|---|
+| N1 true match with same DOB not held | Residence (`profiles.country`) is never used as nationality. Nationality is an ISO-2 code from a dropdown (`profiles.nationality_code`, 0051; the free-text field is kept for display). A same-DOB sanctions/watchlist match is strong (hold, case titled "High: …") whatever the nationality or word order. QA repros (Omar Hussein 1970-01-01 SY vs resident SA; Khalid Saad Al-Harbi YE vs AE) hold. |
+| N2 cross-script, no DOB, no alert | Review threshold across scripts 0.80 (`crossScriptReviewThreshold`). «زيد قمر» / «خالد سعد الحربي» create `screening_review` alerts. |
+| N3 restrictive policy performance | 0053 rewrites every policy in public and storage that called `auth.uid()` bare to `(SELECT auth.uid())` (79 policies wrapped, 0 bare left). 400k-row check: a customer's notifications list went from a sequential scan (410 ms) to `Index Scan using notifications_user_created_idx` (1.4 ms). |
+| N4 refund-only exit | New four-eyes decision `refund_only` on a confirmed match: the buyer's refund passes, release and payout holds stay. `run_auto_release` never pays a party with a confirmed match, even after `lift_hold` (`aml_deal_auto_release_blocked`). |
+| N5 cancel could lose the refund | `aml_cancel_pending_deal` cancels and records the refund in one locked step; if a confirmed match freezes the refund the deal is not cancelled and staff are alerted. Milestone dispute refund no longer crashes on a refused insert. Isolated from PR #4's cancel function. |
+| N6 screening CPU | The list is indexed once (first consonant of each token, same across scripts) and only candidates are scored; lists load once per job run or money step; job batch 10 parties. 5,000 entries × 3 aliases: about 60 ms per party (4 subjects). |
+| L1 break-glass | Trigger caps the window at 4 hours and writes `STAFF_MFA_BREAK_GLASS_SET/CLEAR` audit rows; only admin-level staff pass during the window. |
+| L2 owner notices | In-app notice (and the `security-notice` email when the email service is configured) when a reset is requested for an account and when it is completed. |
+| L3 | Only "does not exist" errors count as a missing migration. A failed session revocation shows "approved, factor removed, sessions NOT revoked" with a retry. |
+| L4 | 0050–0052 apply over their first versions: new columns use `ADD COLUMN IF NOT EXISTS`, CHECK constraints are dropped and re-added by name, the first auto-release patch is replaced. Tested on PGlite with the round-1 files and on PostgreSQL with QA's upgrade script. |
+| L5 | Swapped name order is alert-only unless the DOB matches. |
+| L6 | `aml_install_state()` checks all 8 AML tables; only `none` skips the gate, `partial` fails closed. |
+| L7 | No self-review of identity documents; changing an earlier review needs a reason (10+ characters) and writes `KYC_REVIEW_CHANGED`. |
+| L8 | Merge order corrected: PR #3 first, then PR #4. |
+
+Calibration (QA's 40 fictional entries × 1,400 fictional customers): no DOB anywhere 1 hold (0.07%), 243 review alerts (17.4%); entries with DOB and customers with another DOB 0 holds, 0 alerts; entries and customers both with nationality code SA and no DOB 20 holds (1.43%), 224 alerts (16.0%). Review alerts do not hold money; the rate is high with name-only data and drops as dates of birth and nationality codes are collected.
+
+### QA round 3 fixes (23 Dec 2026, same branch)
+| Finding | Fix |
+|---|---|
+| H1 pre-filter missed spelling variants | The first-consonant key pre-filter is gone. Every match strength needs every listed token to reach 0.8 similarity, so a name or alias is scored in full only when each of its tokens has a screened token that reaches 0.8 (checked lazily per distinct token, with a Jaro-Winkler upper bound first). The result is the same as scoring every name and alias; per entry the strongest variant wins. A joined Latin article matches the separate "Al-"/"El-" (Alotaibi = Al-Otaibi, Alrashid, Elsayed); see QA round 4 for how. Gaddafi/Qaddafi/Kadhafi, Gamal/Jamal, Qasim/Gasim, Jassim/Gassim, Yosef/Josef, Ahmed/Achmed and the article pairs hold with the same DOB. QA corpus (360 names × 12 entries): brute force 27 review alerts, provider 27, 0 missed holds, 0 missed alerts; with the same DOB 27 holds, provider 27, 0 missed. |
+| M1 milestone and retention auto-release | `runMilestoneJobs` checks `aml_deal_auto_release_blocked` before each automatic milestone and retention release (fails closed). The database refuses any release without an actor, or with the `-RELEASE-AUTO` key, on a deal with a held or confirmed-match party. |
+| M2 refund_only paid a matched buyer | `refund_only` is available only when the matched party is the seller or a payout beneficiary of an open deal; it covers the deals listed at the decision (`refund_deal_ids`); a deal created later needs a new four-eyes decision. A refund to a confirmed buyer stays frozen (that needs the compliance officer and the partner, then `lift_hold`). The case shows which deals are covered. |
+| M3 index build | Linear build (distinct tokens stored once, skeletons computed on first use) and one cached index per list version (FNV fingerprint of every screened field). 50,000 entries × 4 names: about 300 ms to build. A party (4 subjects) against 5,000 × 3 aliases: about 10 ms; against a varied 50,000-entry list: about 150–200 ms. |
+| M4 identity fields after verification | No second lock here (PR #4 F-04 locks identity fields); `nationality_code` stays a plain column. A change to `full_name`, `date_of_birth` or `nationality_code` sets `party_risk_ratings.next_rescreen_at = now()`, so the next job run rescreens the party. |
+| L-a break-glass via DELETE + INSERT | The break-glass trigger covers INSERT and refuses DELETE of the settings row. |
+| L-b cancel with several fundings | `aml_cancel_pending_deal` locks every funding row, refuses while one is pending or processing ("Funding in progress, try again in a few minutes"), and records one refund per confirmed funding (keys `…-REFUND-CANCEL`, `…-2`, …). |
+| L-c KYC review only in the server | A trigger refuses changes to `status`, `reviewed_by`, `reviewed_at` and `review_note` from browser roles; the staff console's server function (service role) does the review. |
+| L-d completion notice | The notice says "your sessions were ended" only when revoking them succeeded; otherwise "any session still open will end within an hour" (in-app and email, EN/AR). |
+
+Calibration after H1 (same QA data as round 2): no DOB anywhere 1 hold (0.07%), 292 review alerts (20.9%); entries and customers both SA with no DOB 20 holds (1.43%), 273 alerts (19.5%). The review rate is higher than in round 2 because the old pre-filter dropped some matches that brute force finds; holds are unchanged.
+
+Migrations still apply cleanly on PostgreSQL fresh, over the round-1 files, over the 4b74f53 files and over the 3ee3800 files (each run twice).
+
+### QA round 4 fix (23 Dec 2026, same branch)
+| Finding | Fix |
+|---|---|
+| HIGH joined al/el stripping dropped real matches (Alexander/Aleksandr Lukashenko, Ilham Aliyev/Aliev, Alexis/Aleksis) | Tokens are no longer changed and the allow-list is gone. For a Latin token of 6+ letters starting with al/el, `tokenSimilarity` compares both forms (with and without the article) and keeps the higher score; the list pre-filter checks the same forms, so the provider still equals brute force. Alexander/Aleksandr Lukashenko 0.973 again (strong with the same DOB), Aliyev/Aliev 1.0, Alotaibi = Al-Otaibi and Alrashid = Al-Rashid still 1.0. Alan, Elias, Aldo, Elham, Alia, Alaa, Ali, Elsa and Alexei, Alfonso, Elijah, Almeida stay whole. |
+
+QA's differential test (now a permanent test, `src/lib/qa-round4/`): 7,200 subjects, 851,940 subject–entry pairs, 8,266 name matches (550 strong), 0 differences; 40 multi-subject calls, 0 differences; 30,000 near-threshold pairs, 0 differences. Calibration unchanged from round 3 (no DOB 1 hold, 292 alerts; SA/SA no DOB 20 holds, 273 alerts). Known trade-off kept from round 3: a Latin name whose article-less form equals a listed name (Elmira ≈ Mira, Alvarez ≈ Varez) scores as a match; it holds money only with the same date of birth (or nationality code plus a 3-token name).
+
 ## Security review fixes (23 Dec 2026, branch `fix/security-review-findings`)
 
 Findings from the internal security review (F-xx numbers). Code and migration files only: **nothing applied to the hosted database, nothing published.** Moyasar stays test mode only; fees, D-66 margins and four-eyes rules are unchanged. MFA (F-01), security headers/CSP (F-06), AML and record retention are handled on the separate `feat/aml-and-mfa` branch.

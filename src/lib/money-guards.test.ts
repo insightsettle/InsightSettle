@@ -105,13 +105,17 @@ describe("F-02 ledger posting", () => {
 describe("F-11 cancel helper", () => {
   it("uses the locked RPC and returns the refund created for a confirmed payment", async () => {
     let args: any;
-    const admin = fakeAdmin({ rpc: (_n, a) => { args = a; return { data: { refund_id: "r1" }, error: null }; } });
-    expect(await cancelUnfundedDeal(admin, { dealId: "d1", ref: "DL-1", actorId: "u", staff: false, note: "n" })).toEqual({ refundId: "r1" });
+    let name = "";
+    const admin = fakeAdmin({ rpc: (n, a) => { name = n; args = a; return { data: { status: "cancelled", refund_id: "r1", refund_ids: ["r1", "r2"] }, error: null }; } });
+    expect(await cancelUnfundedDeal(admin, { dealId: "d1", ref: "DL-1", actorId: "u", staff: false, note: "n" })).toEqual({ status: "cancelled", refundIds: ["r1", "r2"] });
+    expect(name).toBe("aml_cancel_pending_deal");
     expect(args).toMatchObject({ _deal: "d1", _staff: false, _refund_key: "DL-1-REFUND-CANCEL" });
+    const frozen = fakeAdmin({ rpc: () => ({ data: { status: "refund_frozen" }, error: null }) });
+    expect(await cancelUnfundedDeal(frozen, { dealId: "d1", ref: "DL-1", actorId: "u", staff: false, note: "n" })).toEqual({ status: "refund_frozen", refundIds: [] });
   });
   it("passes on the database refusal (payment being confirmed)", async () => {
-    const admin = fakeAdmin({ rpc: () => ({ data: null, error: { code: "P0001", message: "A payment is being confirmed on this deal. Try again in a few minutes." } }) });
-    await expect(cancelUnfundedDeal(admin, { dealId: "d1", ref: "DL-1", actorId: "u", staff: false, note: "n" })).rejects.toThrow(/being confirmed/);
+    const admin = fakeAdmin({ rpc: () => ({ data: null, error: { code: "P0001", message: "Funding in progress, try again in a few minutes (a payment is being confirmed on this deal)." } }) });
+    await expect(cancelUnfundedDeal(admin, { dealId: "d1", ref: "DL-1", actorId: "u", staff: false, note: "n" })).rejects.toThrow(/Funding in progress/);
   });
   it("before 0038: refuses while a funding is processing", async () => {
     const admin = fakeAdmin({ txs: [{ id: "f", deal_id: "d1", kind: "funding", status: "processing" }] });

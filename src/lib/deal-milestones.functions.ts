@@ -214,6 +214,16 @@ export const approveMilestone = createServerFn({ method: "POST" })
     if (!isBuyer) throw new Error("Only the buyer can approve a milestone.");
     const m = await loadMilestone(admin, deal.id, data.milestoneId);
     if (m.status !== "submitted") throw new Error("Only a submitted milestone can be approved.");
+    // Two-step: extra protection, or the release-amount setting when it is on (amount = this milestone, SAR equivalent).
+    {
+      const { data: rate } = await admin.from("fx_rates").select("provider_rate").eq("code", deal.currency).maybeSingle();
+      const { customerMoneyStepUp } = await import("@/lib/mfa.server");
+      const stepUp = await customerMoneyStepUp(admin, context, "release", Number(m.amount ?? 0) * Number(rate?.provider_rate ?? 0));
+      if (stepUp) throw new Error(stepUp);
+    }
+    // AML: rescreen both parties before a milestone release; a potential match holds it (nothing is claimed yet).
+    const { assertAmlMoneyStep } = await import("@/lib/aml.server");
+    await assertAmlMoneyStep(admin, { userIds: [deal.buyer_id, deal.seller_id], step: "release", screen: [deal.buyer_id, deal.seller_id].filter(Boolean), actorId: context.userId });
     const { data: claimed } = await admin.from("deal_milestones").update({ approved_at: new Date().toISOString(), auto_release_at: null })
       .eq("id", m.id).eq("status", "submitted").is("approved_at", null).select("id");
     if (!claimed?.length) throw new Error("This milestone is already approved.");

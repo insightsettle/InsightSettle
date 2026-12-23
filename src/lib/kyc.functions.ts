@@ -2,7 +2,7 @@
  * KYC writes that used to go straight from the browser to the database (security review F-04, F-05, F-08).
  * - Members record an uploaded identity document (always pending; the file must be in their own folder).
  * - Members whose identity is verified ask for re-verification before changing identity details.
- * - Staff review documents with the shared staff guard; every write is attributed to the staff member.
+ * Staff review lives in kyc-review.functions.ts (staff guard with two-step verification, attributed writes).
  */
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -33,24 +33,6 @@ export const recordKycDocument = createServerFn({ method: "POST" })
       status: "pending",
     });
     if (error) throw new Error("The document could not be recorded. Please try again.");
-    return { ok: true };
-  });
-
-export const reviewKycDocumentAsStaff = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((i: { id: string; status: "approved" | "rejected"; note: string }) =>
-    z.object({ id: z.string().uuid(), status: z.enum(["approved", "rejected"]), note: z.string().max(500) }).parse(i))
-  .handler(async ({ data, context }) => {
-    const { requireStaffAccess } = await import("@/lib/staff-auth.server");
-    const db = (await requireStaffAccess(context, "support")) as any;
-    const { data: doc, error: readError } = await db.from("kyc_documents").select("id, user_id, status").eq("id", data.id).maybeSingle();
-    if (readError) throw readError;
-    if (!doc) throw new Error("Document not found.");
-    if (doc.user_id === context.userId) throw new Error("You cannot review your own identity document.");
-    const { error } = await db.from("kyc_documents").update({
-      status: data.status, review_note: data.note || null, reviewed_by: context.userId, reviewed_at: new Date().toISOString(),
-    }).eq("id", data.id);
-    if (error) throw error;
     return { ok: true };
   });
 

@@ -8,13 +8,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { formatDate } from "@/lib/demo-data";
-import {
-  kycDocTypes,
-  kycDocumentUrl,
-  listAllKycDocuments,
-  reviewKycDocument,
-  type KycDocument,
-} from "@/lib/kyc";
+import { useServerFn } from "@tanstack/react-start";
+import { kycDocTypes, type KycDocument } from "@/lib/kyc";
+import { staffKycDocumentUrl, staffListKycDocuments, staffReviewKycDocument } from "@/lib/kyc-review.functions";
 
 export const Route = createFileRoute("/console/kyc")({
   head: () => ({ meta: [
@@ -41,17 +37,21 @@ function ConsoleKyc() {
   const queryClient = useQueryClient();
   const [notes, setNotes] = useState<Record<string, string>>({});
 
-  const docs = useQuery({ queryKey: ["kyc-documents"], queryFn: listAllKycDocuments });
+  // Server functions (staff guard with two-step); the browser no longer touches kyc_documents or the files directly.
+  const listFn = useServerFn(staffListKycDocuments);
+  const reviewFn = useServerFn(staffReviewKycDocument);
+  const urlFn = useServerFn(staffKycDocumentUrl);
+  const docs = useQuery({ queryKey: ["kyc-documents"], queryFn: () => listFn() });
 
   const review = useMutation({
     mutationFn: (vars: { id: string; status: "approved" | "rejected"; note: string }) =>
-      reviewKycDocument(vars),
+      reviewFn({ data: vars }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["kyc-documents"] }),
   });
 
   async function openDoc(doc: KycDocument) {
     setFileError(false);
-    try { const url = await kycDocumentUrl(doc.file_path); window.open(url, "_blank", "noopener"); } catch { setFileError(true); }
+    try { const { url } = await urlFn({ data: { id: doc.id } }); window.open(url, "_blank", "noopener"); } catch { setFileError(true); }
   }
 
   const rows = docs.data ?? [];

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { actorHeaders, requestMetaFrom } from "./audit-actor.server";
 
 /** Security review F-08 (attribution) and F-09 (append-only, PII masking, coverage). Real migration 0040 on PGlite. */
-const MIGRATION = readFileSync(new URL("../../drizzle/migrations/0040_sec_audit_integrity.sql", import.meta.url), "utf8");
+const MIGRATION = readFileSync(new URL("../../drizzle/migrations/0044_0056_sec_audit_integrity.sql", import.meta.url), "utf8");
 const STAFF = "00000000-0000-0000-0000-0000000000a1", MEMBER = "00000000-0000-0000-0000-0000000000b2";
 const SCHEMA = `
   CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;

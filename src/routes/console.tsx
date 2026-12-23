@@ -4,15 +4,22 @@ import { useServerFn } from "@tanstack/react-start";
 import { Lock } from "@/components/icons";
 
 import { ConsoleShell } from "@/components/site/ConsoleShell";
+import { MfaGate } from "@/components/site/MfaGate";
 import { SiteShell } from "@/components/site/SiteShell";
 import { supabase } from "@/integrations/supabase/client";
 import { getStaffAccess } from "@/lib/staff.functions";
 
 export const Route = createFileRoute("/console")({
   ssr: false,
-  beforeLoad: async () => {
+  beforeLoad: async ({ location }) => {
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) throw redirect({ to: "/auth" });
+    // Child pages with data loaders call staff functions that need an aal2 session. Until the two-step code is entered,
+    // send every console URL to /console, where the two-step screen is shown (it has no loader).
+    if (location.pathname !== "/console" && location.pathname !== "/console/") {
+      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aal?.currentLevel !== "aal2") throw redirect({ to: "/console" });
+    }
   },
   head: () => ({
     meta: [
@@ -69,14 +76,17 @@ function AdminLayout() {
     );
   }
 
-  // Staff sign in with email and password; access is limited by staff level and every action is audited (founder decision, 24 Oct: no two-step verification).
+  // SEC-1 restored: staff need two-step verification (authenticator app). Without a factor the console shows only the
+  // enrolment screen; the server guard (requireStaffAccess) refuses every staff function without an aal2 session.
   return (
-    <ConsoleShell
-      title="Operations, revenue and controls"
-      subtitle="Staff view of every member, deal, fee, currency rate, and dispute."
-    >
-      {/* Each console page's sections rise in one after another (presentation only). */}
-      <div className="reveal-deep min-w-0"><Outlet /></div>
-    </ConsoleShell>
+    <MfaGate required={access.data.mfaRequired !== false}>
+      <ConsoleShell
+        title="Operations, revenue and controls"
+        subtitle="Staff view of every member, deal, fee, currency rate, and dispute."
+      >
+        {/* Each console page's sections rise in one after another (presentation only). */}
+        <div className="reveal-deep min-w-0"><Outlet /></div>
+      </ConsoleShell>
+    </MfaGate>
   );
 }

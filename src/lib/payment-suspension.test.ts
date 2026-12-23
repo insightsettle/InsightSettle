@@ -22,7 +22,7 @@ it('suspended funding stops before any quote is consumed in whole-deal and per-m
   const load = (file: string) => transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/\bimport\(/g, 'importDependency('), { compilerOptions: { module: ModuleKind.CommonJS } }).outputText;
   const handlers: Record<string, unknown> = {};
   const funding: Record<string, unknown> = {};
-  const importDependency = async (name: string) => name.endsWith('deal-funding.server') ? funding : name.endsWith('client.server') ? { supabaseAdmin: db } : name.endsWith('payment-provider.server') ? { getPaymentProvider: () => ({ id: 'demo', label: 'Demo' }) } : {};
+  const importDependency = async (name: string) => name.endsWith('deal-funding.server') ? funding : name.endsWith('client.server') ? { supabaseAdmin: db } : name.endsWith('payment-provider.server') ? { getPaymentProvider: () => ({ id: 'demo', label: 'Demo' }) } : name.endsWith('mfa.server') ? { customerMoneyStepUp: async () => null } : name.endsWith('aml.server') ? { amlMoneyGate: async () => ({ ok: true, installed: true }) } : {};
   new Function('exports', 'importDependency', load('./deal-funding.server.ts'))(funding, importDependency);
   new Function('exports', 'createServerFn', 'z', 'requireSupabaseAuth', 'importDependency', load('./payments.functions.ts'))(handlers, createServerFn, z, {}, importDependency);
   const fund = handlers.startDealFunding as (args: unknown) => Promise<{ ok: boolean; message: string }>;

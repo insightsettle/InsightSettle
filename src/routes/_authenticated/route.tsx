@@ -1,6 +1,7 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
 
 import { ClientShell } from "@/components/site/ClientShell";
+import { MfaGate } from "@/components/site/MfaGate";
 
 import { supabase } from "@/integrations/supabase/client";
 import { setReturnTo } from "@/lib/return-to";
@@ -16,5 +17,6 @@ export const Route = createFileRoute("/_authenticated")({
     }
     return { user: data.user };
   },
-  component: () => <ClientShell><Outlet /></ClientShell>,
+  // Customers who turned on extra protection enter their authenticator code before the app opens (optional feature).
+  component: () => <MfaGate audience="customer"><ClientShell><Outlet /></ClientShell></MfaGate>,
 });

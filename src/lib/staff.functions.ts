@@ -5,9 +5,11 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 export const getStaffAccess = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
-    const { isStaffUser, staffLevelFor } = await import("@/lib/staff-auth.server");
+    const { isStaffUser, staffLevelFor, staffMfaRequired } = await import("@/lib/staff-auth.server");
+    const { aalFromClaims } = await import("@/lib/mfa");
     const isStaff = await isStaffUser(context);
-    return { isStaff, level: isStaff ? await staffLevelFor(context) : null };
+    // aal tells the console whether to show the two-step screen; the server guard enforces it independently.
+    return { isStaff, level: isStaff ? await staffLevelFor(context) : null, aal: aalFromClaims(context.claims), mfaRequired: staffMfaRequired() };
   });
 
 export const getStaffAuctions = createServerFn({ method: 'GET' })

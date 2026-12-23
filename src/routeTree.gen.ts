@@ -49,6 +49,7 @@ import { Route as AuthCheckEmailRouteImport } from './routes/auth_.check-email'
 import { Route as AuthConfirmedRouteImport } from './routes/auth_.confirmed'
 import { Route as AuthResetRouteImport } from './routes/auth_.reset'
 import { Route as ConsoleIndexRouteImport } from './routes/console.index'
+import { Route as ConsoleAmlRouteImport } from './routes/console.aml'
 import { Route as ConsoleAuctionSettingsRouteImport } from './routes/console.auction-settings'
 import { Route as ConsoleAuctionsRouteImport } from './routes/console.auctions'
 import { Route as ConsoleAuditRouteImport } from './routes/console.audit'
@@ -61,6 +62,7 @@ import { Route as ConsolePlatformRouteImport } from './routes/console.platform'
 import { Route as ConsoleRatesRouteImport } from './routes/console.rates'
 import { Route as ConsoleReportsRouteImport } from './routes/console.reports'
 import { Route as ConsoleRiskRouteImport } from './routes/console.risk'
+import { Route as ConsoleSecurityRouteImport } from './routes/console.security'
 import { Route as ConsoleSupportRouteImport } from './routes/console.support'
 import { Route as ConsoleSurveyRouteImport } from './routes/console.survey'
 import { Route as ConsoleUsersRouteImport } from './routes/console.users'
@@ -298,6 +300,11 @@ const ConsoleIndexRoute = ConsoleIndexRouteImport.update({
   path: '/',
   getParentRoute: () => ConsoleRoute,
 } as any)
+const ConsoleAmlRoute = ConsoleAmlRouteImport.update({
+  id: '/aml',
+  path: '/aml',
+  getParentRoute: () => ConsoleRoute,
+} as any)
 const ConsoleAuctionSettingsRoute = ConsoleAuctionSettingsRouteImport.update({
   id: '/auction-settings',
   path: '/auction-settings',
@@ -356,6 +363,11 @@ const ConsoleReportsRoute = ConsoleReportsRouteImport.update({
 const ConsoleRiskRoute = ConsoleRiskRouteImport.update({
   id: '/risk',
   path: '/risk',
+  getParentRoute: () => ConsoleRoute,
+} as any)
+const ConsoleSecurityRoute = ConsoleSecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
   getParentRoute: () => ConsoleRoute,
 } as any)
 const ConsoleSupportRoute = ConsoleSupportRouteImport.update({
@@ -587,6 +599,7 @@ export interface FileRoutesByFullPath {
   '/auth/check-email': typeof AuthCheckEmailRoute
   '/auth/confirmed': typeof AuthConfirmedRoute
   '/auth/reset': typeof AuthResetRoute
+  '/console/aml': typeof ConsoleAmlRoute
   '/console/auction-settings': typeof ConsoleAuctionSettingsRoute
   '/console/auctions': typeof ConsoleAuctionsRoute
   '/console/audit': typeof ConsoleAuditRoute
@@ -599,6 +612,7 @@ export interface FileRoutesByFullPath {
   '/console/rates': typeof ConsoleRatesRoute
   '/console/reports': typeof ConsoleReportsRoute
   '/console/risk': typeof ConsoleRiskRoute
+  '/console/security': typeof ConsoleSecurityRoute
   '/console/support': typeof ConsoleSupportRoute
   '/console/survey': typeof ConsoleSurveyRoute
   '/console/users': typeof ConsoleUsersRoute
@@ -674,6 +688,7 @@ export interface FileRoutesByTo {
   '/auth/check-email': typeof AuthCheckEmailRoute
   '/auth/confirmed': typeof AuthConfirmedRoute
   '/auth/reset': typeof AuthResetRoute
+  '/console/aml': typeof ConsoleAmlRoute
   '/console/auction-settings': typeof ConsoleAuctionSettingsRoute
   '/console/auctions': typeof ConsoleAuctionsRoute
   '/console/audit': typeof ConsoleAuditRoute
@@ -685,6 +700,7 @@ export interface FileRoutesByTo {
   '/console/rates': typeof ConsoleRatesRoute
   '/console/reports': typeof ConsoleReportsRoute
   '/console/risk': typeof ConsoleRiskRoute
+  '/console/security': typeof ConsoleSecurityRoute
   '/console/support': typeof ConsoleSupportRoute
   '/console/survey': typeof ConsoleSurveyRoute
   '/console/users': typeof ConsoleUsersRoute
@@ -762,6 +778,7 @@ export interface FileRoutesById {
   '/auth_/check-email': typeof AuthCheckEmailRoute
   '/auth_/confirmed': typeof AuthConfirmedRoute
   '/auth_/reset': typeof AuthResetRoute
+  '/console/aml': typeof ConsoleAmlRoute
   '/console/auction-settings': typeof ConsoleAuctionSettingsRoute
   '/console/auctions': typeof ConsoleAuctionsRoute
   '/console/audit': typeof ConsoleAuditRoute
@@ -774,6 +791,7 @@ export interface FileRoutesById {
   '/console/rates': typeof ConsoleRatesRoute
   '/console/reports': typeof ConsoleReportsRoute
   '/console/risk': typeof ConsoleRiskRoute
+  '/console/security': typeof ConsoleSecurityRoute
   '/console/support': typeof ConsoleSupportRoute
   '/console/survey': typeof ConsoleSurveyRoute
   '/console/users': typeof ConsoleUsersRoute
@@ -852,6 +870,7 @@ export interface FileRouteTypes {
     | '/auth/check-email'
     | '/auth/confirmed'
     | '/auth/reset'
+    | '/console/aml'
     | '/console/auction-settings'
     | '/console/auctions'
     | '/console/audit'
@@ -864,6 +883,7 @@ export interface FileRouteTypes {
     | '/console/rates'
     | '/console/reports'
     | '/console/risk'
+    | '/console/security'
     | '/console/support'
     | '/console/survey'
     | '/console/users'
@@ -939,6 +959,7 @@ export interface FileRouteTypes {
     | '/auth/check-email'
     | '/auth/confirmed'
     | '/auth/reset'
+    | '/console/aml'
     | '/console/auction-settings'
     | '/console/auctions'
     | '/console/audit'
@@ -950,6 +971,7 @@ export interface FileRouteTypes {
     | '/console/rates'
     | '/console/reports'
     | '/console/risk'
+    | '/console/security'
     | '/console/support'
     | '/console/survey'
     | '/console/users'
@@ -1026,6 +1048,7 @@ export interface FileRouteTypes {
     | '/auth_/check-email'
     | '/auth_/confirmed'
     | '/auth_/reset'
+    | '/console/aml'
     | '/console/auction-settings'
     | '/console/auctions'
     | '/console/audit'
@@ -1038,6 +1061,7 @@ export interface FileRouteTypes {
     | '/console/rates'
     | '/console/reports'
     | '/console/risk'
+    | '/console/security'
     | '/console/support'
     | '/console/survey'
     | '/console/users'
@@ -1399,6 +1423,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleIndexRouteImport
       parentRoute: typeof ConsoleRoute
     }
+    '/console/aml': {
+      id: '/console/aml'
+      path: '/aml'
+      fullPath: '/console/aml'
+      preLoaderRoute: typeof ConsoleAmlRouteImport
+      parentRoute: typeof ConsoleRoute
+    }
     '/console/auction-settings': {
       id: '/console/auction-settings'
       path: '/auction-settings'
@@ -1481,6 +1512,13 @@ declare module '@tanstack/react-router' {
       path: '/risk'
       fullPath: '/console/risk'
       preLoaderRoute: typeof ConsoleRiskRouteImport
+      parentRoute: typeof ConsoleRoute
+    }
+    '/console/security': {
+      id: '/console/security'
+      path: '/security'
+      fullPath: '/console/security'
+      preLoaderRoute: typeof ConsoleSecurityRouteImport
       parentRoute: typeof ConsoleRoute
     }
     '/console/support': {
@@ -1825,6 +1863,7 @@ const ConsoleFinanceRouteWithChildren = ConsoleFinanceRoute._addFileChildren(
 )
 
 interface ConsoleRouteChildren {
+  ConsoleAmlRoute: typeof ConsoleAmlRoute
   ConsoleAuctionSettingsRoute: typeof ConsoleAuctionSettingsRoute
   ConsoleAuctionsRoute: typeof ConsoleAuctionsRoute
   ConsoleAuditRoute: typeof ConsoleAuditRoute
@@ -1837,6 +1876,7 @@ interface ConsoleRouteChildren {
   ConsoleRatesRoute: typeof ConsoleRatesRoute
   ConsoleReportsRoute: typeof ConsoleReportsRoute
   ConsoleRiskRoute: typeof ConsoleRiskRoute
+  ConsoleSecurityRoute: typeof ConsoleSecurityRoute
   ConsoleSupportRoute: typeof ConsoleSupportRoute
   ConsoleSurveyRoute: typeof ConsoleSurveyRoute
   ConsoleUsersRoute: typeof ConsoleUsersRoute
@@ -1847,6 +1887,7 @@ interface ConsoleRouteChildren {
 }
 
 const ConsoleRouteChildren: ConsoleRouteChildren = {
+  ConsoleAmlRoute: ConsoleAmlRoute,
   ConsoleAuctionSettingsRoute: ConsoleAuctionSettingsRoute,
   ConsoleAuctionsRoute: ConsoleAuctionsRoute,
   ConsoleAuditRoute: ConsoleAuditRoute,
@@ -1859,6 +1900,7 @@ const ConsoleRouteChildren: ConsoleRouteChildren = {
   ConsoleRatesRoute: ConsoleRatesRoute,
   ConsoleReportsRoute: ConsoleReportsRoute,
   ConsoleRiskRoute: ConsoleRiskRoute,
+  ConsoleSecurityRoute: ConsoleSecurityRoute,
   ConsoleSupportRoute: ConsoleSupportRoute,
   ConsoleSurveyRoute: ConsoleSurveyRoute,
   ConsoleUsersRoute: ConsoleUsersRoute,
