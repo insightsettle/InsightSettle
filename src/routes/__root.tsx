@@ -85,7 +85,15 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   head: () => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      // viewport-fit=cover lets env(safe-area-inset-*) report the notch and home indicator (0 elsewhere).
+      { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+      // Home-screen web app (temporary until the native iOS app). No service worker: see STATUS.md.
+      { name: "application-name", content: "Insight" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-title", content: "Insight" },
+      // "default" keeps page content below the iOS status bar on every page (public, auth and app).
+      { name: "apple-mobile-web-app-status-bar-style", content: "default" },
       { title: "Insight | Secure Escrow" },
       {
         name: "description",
@@ -107,7 +115,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       },
       { rel: "icon", href: "/favicon.png", type: "image/png" },
       { rel: "icon", href: "/brand/insight-mark.svg", type: "image/svg+xml" },
-      { rel: "apple-touch-icon", href: "/brand/apple-touch-icon.png" },
+      { rel: "manifest", href: "/manifest.webmanifest" },
+      // Opaque 180×180 (iOS paints transparent corners black).
+      { rel: "apple-touch-icon", sizes: "180x180", href: "/brand/app/apple-touch-icon-180.png" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {

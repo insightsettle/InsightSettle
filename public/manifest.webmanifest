@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "Insight",
+  "short_name": "Insight",
+  "description": "إنسايت: ضمان الصفقات بين المشتري والمورد.",
+  "lang": "ar",
+  "dir": "auto",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0C2A22",
+  "background_color": "#F6FAF8",
+  "prefer_related_applications": false,
+  "icons": [
+    { "src": "/brand/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/app/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/brand/app/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
