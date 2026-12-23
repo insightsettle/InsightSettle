@@ -33,9 +33,10 @@ export async function staffLevelFor(ctx: StaffCtx): Promise<StaffLevel | null> {
 /** Throws unless the caller is staff with the capability. Returns the privileged client for staff work. */
 export async function requireStaffAccess(ctx: StaffCtx, capability: StaffCapability = "read") {
   if (!(await isStaffUser(ctx))) throw new Error("Forbidden");
-  // F-07: staff sessions have an absolute lifetime (12 h from the last sign-in), checked on every staff call.
-  const { sessionTooOld, STAFF_SESSION_EXPIRED } = await import("@/lib/session-policy");
-  if (sessionTooOld(ctx.claims, "staff")) throw new Error(STAFF_SESSION_EXPIRED);
+  // F-07: staff sessions have an absolute lifetime (12 h from the last sign-in) and a server-side inactivity limit
+  // (15 min, per session id), checked on every staff call; a token without sign-in time or session id is refused.
+  const { assertStaffSessionFresh } = await import("@/lib/staff-session.server");
+  await assertStaffSessionFresh(ctx.claims);
   if (capability !== "read") {
     const level = await staffLevelFor(ctx);
     if (!levelAllows(level, capability)) throw new Error(CAPABILITY_DENIED[capability]);

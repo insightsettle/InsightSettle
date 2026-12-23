@@ -3,7 +3,8 @@
  * - Inactivity: the app signs out after 15 minutes without activity for staff and 30 minutes for members.
  * - Absolute lifetime: staff must sign in again after 12 hours, members after 7 days, counted from the time of the last
  *   authentication (the newest `amr` timestamp in the access token, which token refreshes do not change).
- * The server enforces the staff absolute lifetime on every staff server call; the Supabase Auth "Time-box user sessions"
+ * The server enforces the staff absolute lifetime and the staff inactivity limit (per session id, sec_staff_session_touch)
+ * on every staff server call; a staff token without a sign-in time or session id is refused. The Supabase Auth "Time-box user sessions"
  * and "Inactivity timeout" settings (see STATUS.md) enforce the limits on refresh tokens themselves.
  */
 export const SESSION_LIMITS = {
@@ -20,11 +21,24 @@ export function authTimeFromClaims(claims: { amr?: unknown } | null | undefined)
   return times.length ? Math.max(...times) : null;
 }
 
-/** True when the session is older than the absolute lifetime for its kind. Unknown authentication time is not expired. */
+/**
+ * True when the session is older than the absolute lifetime for its kind. An unknown authentication time counts as
+ * expired for staff (fail closed) and as not expired for members.
+ */
 export function sessionTooOld(claims: { amr?: unknown } | null | undefined, kind: SessionKind, nowMs = Date.now()) {
   const t = authTimeFromClaims(claims);
-  if (t === null) return false;
+  if (t === null) return kind === "staff";
   return nowMs - t * 1000 > SESSION_LIMITS[kind].absoluteHours * 3_600_000;
+}
+
+/**
+ * Last activity to judge inactivity by: the stored activity time, but never earlier than the current sign-in (a fresh
+ * sign-in after a long absence is not idle).
+ */
+export function effectiveLastActivity(storedMs: number | null, authTimeSeconds: number | null): number | null {
+  const signIn = authTimeSeconds ? authTimeSeconds * 1000 : null;
+  if (storedMs && signIn) return Math.max(storedMs, signIn);
+  return storedMs ?? signIn;
 }
 
 /** True when the last recorded activity is older than the inactivity limit. */

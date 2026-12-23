@@ -25,6 +25,7 @@ import {
   settleTransaction,
 } from "@/lib/payments.functions";
 import { getDealPricing } from "@/lib/fx-quotes.functions";
+import { financeProposeLateRefund } from "@/lib/finance.functions";
 import { formatMoney } from "@/lib/money";
 import { useLocale } from "@/lib/locale";
 import { staffAction } from "@/lib/operations.functions";
@@ -57,6 +58,11 @@ function StaffDealPage() {
   const fetchDeal = useServerFn(getDealForStaff);
   const changeStatus = useServerFn(setDealStatus);
   const changeFee = useServerFn(setFeeOverride);
+  const proposeLateRefund = useServerFn(financeProposeLateRefund);
+  const [refundNote, setRefundNote] = useState<Record<string, string>>({});
+  const refundMutation = useMutation({
+    mutationFn: (vars: { transactionId: string; note: string }) => proposeLateRefund({ data: vars }),
+  });
   const sendMessage = useServerFn(postStaffMessage);
 
   const detail = useQuery({
@@ -412,6 +418,20 @@ function StaffDealPage() {
                         >
                           Simulate provider decline
                         </Button>
+                      </div>
+                    )}
+                    {/* QA L6: a payment confirmed after the deal closed is refunded through a four-eyes proposal. */}
+                    {t.kind === "funding" && t.status === "succeeded" && ["cancelled", "rejected", "refunded", "partially_refunded", "released", "completed"].includes(String(deal.status)) &&
+                      !(transactions.data ?? []).some((r) => r.kind === "refund" && r.status !== "failed" && r.status !== "cancelled") && (
+                      <div className="mt-3 space-y-2 rounded-md border border-dashed border-destructive/40 p-3">
+                        <p className="text-xs font-semibold">{text("Payment confirmed on a closed deal: propose a refund (a second admin approves).", "دفعة مؤكدة على صفقة مغلقة: اقترح استرداداً (يعتمده مدير ثانٍ).")}</p>
+                        <Input value={refundNote[t.id] ?? ""} onChange={(e) => setRefundNote((prev) => ({ ...prev, [t.id]: e.target.value }))} placeholder={text("Reason for the refund")} />
+                        <Button size="sm" variant="outline" disabled={refundMutation.isPending || (refundNote[t.id] ?? "").trim().length < 3}
+                          onClick={() => refundMutation.mutate({ transactionId: t.id, note: (refundNote[t.id] ?? "").trim() })}>
+                          {text("Propose refund", "اقتراح استرداد")}
+                        </Button>
+                        {refundMutation.isSuccess && <p role="status" className="text-xs text-primary">{text("Refund proposed. It waits for a second admin in Finance › Operations & approvals.", "قُدّم الاسترداد، وهو بانتظار مدير ثانٍ.")}</p>}
+                        {refundMutation.isError && <p role="alert" className="text-xs text-destructive">{refundMutation.error instanceof Error ? refundMutation.error.message : "The refund could not be proposed."}</p>}
                       </div>
                     )}
                     {!simulated && (t.status === "pending" || t.status === "processing") && (

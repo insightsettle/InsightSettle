@@ -46,7 +46,9 @@ describe("0040 audit integrity (PGlite, real migration)", () => {
   afterAll(async () => { await db.close(); });
 
   it("F-09: existing audit copies are redacted to the last 4 digits", async () => {
-    expect((await rows(`SELECT new_value FROM audit_logs WHERE entity_id='x'`))[0].new_value).toEqual({ id_number: "••••7890", full_name: "Old Row" });
+    const v = (await rows(`SELECT new_value FROM audit_logs WHERE entity_id='x'`))[0].new_value;
+    expect(v).toMatchObject({ id_number: "••••7890", full_name: "Old Row" });
+    expect(v.id_number_hash).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it("F-08: a server write carries the verified actor, IP and user agent from the service-role request", async () => {
@@ -75,6 +77,22 @@ describe("0040 audit integrity (PGlite, real migration)", () => {
     expect(r.new_value.iban).toBe("••••7519");
   });
 
+  it("L4: dates of birth, registration and tax numbers are masked too; a keyed hash keeps changes detectable", async () => {
+    await db.exec(`INSERT INTO audit_logs(action, entity, entity_id, old_value, new_value) VALUES ('UPDATE', 'business_profiles', 'l4',
+      '{"registration_number":"CR-1010101010","tax_number":"300000000000003","date_of_birth":"1990-01-31","iban":"SA0380000000608010167519"}',
+      '{"registration_number":"CR-1010101010","tax_number":"300000000000003","date_of_birth":"1990-01-31","iban":"SA4420000001234567897519"}')`);
+    const [r] = await rows(`SELECT old_value o, new_value n FROM audit_logs WHERE entity_id='l4'`);
+    expect(r.o).toMatchObject({ registration_number: "••••1010", tax_number: "••••0003", date_of_birth: "••••", iban: "••••7519" });
+    expect(JSON.stringify(r)).not.toMatch(/1990|CR-1010101010|300000000000003|SA03800000/);
+    // Same last 4 digits, different IBAN: the hashes differ, so the swap is visible; unchanged values hash the same.
+    expect(r.o.iban).toBe(r.n.iban);
+    expect(r.o.iban_hash).not.toBe(r.n.iban_hash);
+    expect(r.o.tax_number_hash).toBe(r.n.tax_number_hash);
+    expect(r.o.date_of_birth_hash).toMatch(/^[0-9a-f]{16}$/);
+    // The pepper is not readable through the API.
+    expect((await rows(`SELECT has_table_privilege('authenticated', 'public.sec_audit_secret', 'select') a`))[0].a).toBe(false);
+  });
+
   it("F-09: audit, ledger, invoices and finance records are append-only", async () => {
     await db.exec(`INSERT INTO ledger_entries(account, debit, credit, currency) VALUES ('escrow_held', 1, 0, 'SAR'); INSERT INTO tax_invoices(fee) VALUES (1); INSERT INTO finance_records(kind) VALUES ('export');`);
     for (const t of ["audit_logs", "ledger_entries", "tax_invoices", "finance_records"]) {
@@ -95,7 +113,7 @@ describe("0040 audit integrity (PGlite, real migration)", () => {
 
   it("F-09: business profiles are now audited", async () => {
     await db.exec(`INSERT INTO business_profiles(user_id, legal_name) VALUES ('${MEMBER}', 'Fictional Trading')`);
-    expect((await rows(`SELECT entity_id FROM audit_logs WHERE entity='business_profiles'`))[0]).toEqual({ entity_id: MEMBER });
+    expect((await rows(`SELECT entity_id FROM audit_logs WHERE entity='business_profiles' AND action='INSERT'`))[0]).toEqual({ entity_id: MEMBER });
   });
 
   it("server helper: actor headers need a verified uuid; request meta takes the first forwarded hop", () => {

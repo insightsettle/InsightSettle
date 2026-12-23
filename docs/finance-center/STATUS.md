@@ -283,5 +283,21 @@ Dispute analysis sends the deal reference, the dispute description, the desired 
 ### Tests
 New: `sec-money-races.test.ts` (PGlite + real PostgreSQL sessions when `RELEASE_RACE_DATABASE_URL` is set: two buyer releases at once, buyer release vs automatic release, cancel vs funding, delivery evidence), `money-guards.test.ts`, `delivery-evidence.test.ts`, `sec-identity.test.ts`, `sec-audit.test.ts`, `sec-four-eyes.test.ts`, `session-policy.test.ts`.
 
+### QA round 1 fixes (23 Dec 2026)
+| Item | Fix |
+|---|---|
+| M1 payout redirect | Any signed-in caller (staff included) who changes IBAN, holder name, currency or country resets `verified`; nobody verifies from the browser; the admin branches of `pa_upd` / `bp_upd` are removed. Only the server verifies (`verifyPayoutAccount` / `verifyBusinessProfile`, audited). There is no staff edit path for a member's bank details; one would need a new four-eyes server function. |
+| M2 evidence videos | `deal-files` accepts MP4, MOV, WebM and GIF; bucket ceiling 100 MB; the app keeps documents and images at 10 MB (`src/lib/upload-policy.ts`, same list as the migration). |
+| M3 inactivity | The browser checks the stored activity time before recording new activity (a fresh sign-in is never idle); staff expiry signs out every session (`scope: global`); the server tracks staff inactivity per session id (`sec_staff_session_touch`, 15 min) and refuses staff tokens without a sign-in time or session id. |
+| L1 | A tracking value needs at least 6 letters or digits to count as delivery evidence. |
+| L2 | A failed automatic release is retried on the next run with key `<ref>-RELEASE-AUTO-<n>`. |
+| L3 | No admin bypass for protected profile fields; `profiles_update_staff` dropped. Staff changes go through server functions. |
+| L4 | Dates of birth, registration and tax numbers are masked as well; every masked value gets a keyed hash (`<key>_hash`, SHA-256 over a pepper and the value). The pepper is a random value in the service-only `sec_audit_secret` table, or the Vault secret `insight_audit_pepper` when it exists. It protects audit readers from the raw values; anyone with database admin access can still read the pepper. |
+| L5 | At most one open money proposal per item; if the follow-up after an approval fails, the approval stays recorded and the item appears under "Approved, not yet applied" with a Retry button. |
+| L6 | A payment confirmed on a closed deal can be refunded with a `refund_proposal` (console deal page › Payment records); the refund row is created in the same transaction as the independent approval. |
+| L7 | The revoke targets `partner_deal_snapshot(deals)` (guarded). |
+| L8 | `sec_cron_secret_to_vault` is not executable by `service_role`; run it in the SQL editor. Lovable may regenerate its managed cron jobs with a plaintext secret: check `cron.job` and run the function again after such a change. |
+| L9 | Partner API and mobile API 400 errors keep the `{ path, message }` shape and the zod 3 wording (`src/lib/zod-legacy.ts`); `request_buyer_release` re-checks `frozen` under the lock. |
+
 ### Not fixed here (listed for follow-up)
 F-17 antivirus scanning and server-side content sniffing; F-18 DNS-resolution check for partner webhooks; F-22 CAPTCHA and IP rate limits on public forms; F-24 longer deal references; F-25 credential AAD and key versioning; F-26 contracted FX source; F-27 `.env` is tracked (publishable values only; untracking it could break the Lovable build) and `main.dart.js` is committed; F-28 journal reconciliation for the older untracked migrations; column encryption of `id_number` / `iban`.

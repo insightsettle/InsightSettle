@@ -23,7 +23,9 @@ const SCHEMA = `
     CONSTRAINT finance_records_kind_check CHECK (kind IN ('approval','rejection','provider_proposal')));
   CREATE TABLE public.platform_settings (id boolean PRIMARY KEY DEFAULT true, routing_mode text, updated_at timestamptz);
   CREATE TABLE public.finance_provider_credentials (provider text, environment text, field text, status text, proposal_id uuid);
-  CREATE TABLE public.deals (id uuid PRIMARY KEY, status text, fee_override_percent numeric, fee_override_flat numeric, fee_override_note text, fee_override_by uuid);
+  CREATE TABLE public.deals (id uuid PRIMARY KEY, ref text, status text, fee_override_percent numeric, fee_override_flat numeric, fee_override_note text, fee_override_by uuid);
+  CREATE TABLE public.deal_transactions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), deal_id uuid, kind text, status text, amount numeric, fee numeric DEFAULT 0,
+    currency text, provider text, original_transaction_id uuid, idempotency_key text, note text, created_by uuid);
   CREATE TABLE public.audit (actor uuid, action text);
   CREATE FUNCTION public.staff_control_audit(_actor uuid, _action text, _entity text, _id text, _old jsonb, _new jsonb, _reason text) RETURNS void LANGUAGE sql
     AS $$ INSERT INTO public.audit VALUES (_actor, _action) $$;
@@ -37,7 +39,7 @@ const SCHEMA = `
   INSERT INTO cron.job VALUES (1, 'SELECT public.run_auto_release();'),
     (2, $c$/* lovable:authenticated-cron:v1 */ SELECT net.http_post(url := 'https://example.test/api/public/auto-release', headers := '{"Authorization":"Bearer FICTIONAL-SECRET-123","Content-Type":"application/json"}'::jsonb, body := '{}'::jsonb);$c$);
   INSERT INTO public.user_roles VALUES ('${FINANCE}', 'staff'), ('${FINANCE}', 'finance'), ('${ADMIN_A}', 'admin'), ('${ADMIN_B}', 'admin');
-  INSERT INTO public.deals(id, status) VALUES ('${DEAL}', 'pending_funding');
+  INSERT INTO public.deals(id, ref, status) VALUES ('${DEAL}', 'DL-FE1', 'pending_funding');
   INSERT INTO public.profiles VALUES ('${MEMBER}', 'Fictional Member');`;
 
 describe("0041 four-eyes, limits and cleanup (PGlite, real migration)", () => {
@@ -76,6 +78,46 @@ describe("0041 four-eyes, limits and cleanup (PGlite, real migration)", () => {
     expect(await one(`SELECT kind FROM finance_records WHERE id=$1`, [id])).toEqual({ kind: "settlement_proposal" });
   });
 
+  it("L5: at most one open settlement proposal per transaction", async () => {
+    const tx = crypto.randomUUID();
+    const first = await append(FINANCE, "settlement_proposal", tx, { environment: "sandbox", live: false, transaction_id: tx });
+    await expect(append(ADMIN_A, "settlement_proposal", tx, { environment: "sandbox", live: false, transaction_id: tx })).rejects.toThrow(/open proposal already exists/);
+    await append(ADMIN_A, "rejection", first, { environment: "sandbox" });
+    await append(ADMIN_A, "settlement_proposal", tx, { environment: "sandbox", live: false, transaction_id: tx }); // allowed once decided
+    await expect(append(FINANCE, "settlement_proposal", "other", { environment: "sandbox", live: false, transaction_id: tx })).rejects.toThrow(/must name its transaction/);
+  });
+
+  it("L6: a payment confirmed on a closed deal is refunded on an independent approval, in the same transaction", async () => {
+    const closed = crypto.randomUUID(), fund = crypto.randomUUID();
+    await db.exec(`INSERT INTO deals(id, ref, status) VALUES ('${closed}', 'DL-LATE', 'cancelled');
+      INSERT INTO deal_transactions(id, deal_id, kind, status, amount, currency) VALUES ('${fund}', '${closed}', 'funding', 'succeeded', 1030, 'SAR');`);
+    const id = await append(FINANCE, "refund_proposal", fund, { environment: "sandbox", live: false, transaction_id: fund });
+    await expect(append(FINANCE, "approval", id, { environment: "sandbox" })).rejects.toThrow(/Admin capability/);
+    await append(ADMIN_B, "approval", id, { environment: "sandbox" });
+    expect(await one(`SELECT kind, status, amount::float8 a, idempotency_key k FROM deal_transactions WHERE original_transaction_id=$1`, [fund]))
+      .toEqual({ kind: "refund", status: "processing", a: 1030, k: `DL-LATE-REFUND-LATE-${fund.slice(0, 8)}` });
+    // A second refund proposal for the same payment is refused at approval; a payment on an open deal is not refunded this way.
+    const again = await append(FINANCE, "refund_proposal", fund, { environment: "sandbox", live: false, transaction_id: fund });
+    await expect(append(ADMIN_A, "approval", again, { environment: "sandbox" })).rejects.toThrow(/already exists/);
+    const open = crypto.randomUUID(), fund2 = crypto.randomUUID();
+    await db.exec(`INSERT INTO deals(id, ref, status) VALUES ('${open}', 'DL-OPEN', 'held');
+      INSERT INTO deal_transactions(id, deal_id, kind, status, amount, currency) VALUES ('${fund2}', '${open}', 'funding', 'succeeded', 10, 'SAR');`);
+    const p2 = await append(FINANCE, "refund_proposal", fund2, { environment: "sandbox", live: false, transaction_id: fund2 });
+    await expect(append(ADMIN_A, "approval", p2, { environment: "sandbox" })).rejects.toThrow(/closed deal/);
+  });
+
+  it("M3: the server expires an idle staff session and never revives it", async () => {
+    const sid = "session-fictional-1";
+    expect((await one(`SELECT sec_staff_session_touch($1, $2, 900) ok`, [sid, ADMIN_A])).ok).toBe(true);
+    expect((await one(`SELECT sec_staff_session_touch($1, $2, 900) ok`, [sid, ADMIN_A])).ok).toBe(true);
+    expect((await one(`SELECT sec_staff_session_touch($1, $2, 900) ok`, [sid, ADMIN_B])).ok).toBe(false); // another user's session id
+    await db.exec(`UPDATE sec_staff_sessions SET last_seen = now() - interval '16 minutes' WHERE session_id='${sid}'`);
+    expect((await one(`SELECT sec_staff_session_touch($1, $2, 900) ok`, [sid, ADMIN_A])).ok).toBe(false);
+    await db.exec(`UPDATE sec_staff_sessions SET last_seen = now() WHERE session_id='${sid}'`);
+    expect((await one(`SELECT sec_staff_session_touch($1, $2, 900) ok`, [sid, ADMIN_A])).ok).toBe(false); // stays expired
+    expect(await one(`SELECT has_function_privilege('authenticated', 'public.sec_staff_session_touch(text,uuid,integer)', 'execute') a`)).toEqual({ a: false });
+  });
+
   it("F-15: per-user sliding-window limit", async () => {
     const hits = [];
     for (let i = 0; i < 4; i++) hits.push((await one(`SELECT sec_rate_limit_hit($1, 'ai:test', 3, 3600) AS ok`, [MEMBER])).ok);
@@ -104,6 +146,7 @@ describe("0041 four-eyes, limits and cleanup (PGlite, real migration)", () => {
     expect(cmd).toContain("vault.decrypted_secrets where name = 'insight_cron_secret'");
     expect((await one(`SELECT command FROM cron.job WHERE jobid=1`)).command).toBe("SELECT public.run_auto_release();");
     expect(await one(`SELECT sec_cron_secret_to_vault() AS n`)).toEqual({ n: 0 }); // nothing left in plaintext
+    expect(await one(`SELECT has_function_privilege('service_role', 'public.sec_cron_secret_to_vault(text)', 'execute') a`)).toEqual({ a: false });
   });
 });
 

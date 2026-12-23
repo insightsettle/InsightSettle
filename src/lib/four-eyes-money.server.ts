@@ -6,8 +6,15 @@
  * - Once a payment provider is connected, a staff confirmation that a payout or refund succeeded is a settlement_proposal;
  *   the settlement runs only after an independent approval. Provider-verified confirmations (sandbox card webhook) and the
  *   simulated provider are unchanged.
+ * - A payment confirmed on a deal that was already closed (cancelled, refunded, ...) is refunded through a refund_proposal;
+ *   the database creates the refund in the same transaction as the independent approval.
+ * At most one open proposal per item (database). If the follow-up step after an approval fails (settlement or the
+ * simulated confirmation of the refund), the approval stays recorded and the item is listed for a retry.
  */
 import { formatMoney } from "@/lib/money";
+
+/** Deal statuses in which a confirmed payment is refunded through a refund proposal. */
+export const CLOSED_DEAL_STATUSES = ["cancelled", "rejected", "refunded", "partially_refunded", "released", "completed"];
 
 export type FeeOfferInput = { dealId: string; percent: number | null; flat: number | null; note: string | null };
 
@@ -47,7 +54,23 @@ export async function proposeSettlement(db: any, actorId: string, tx: { id: stri
   return { ok: true, status: "pending_approval", proposalId: id };
 }
 
-/** Side effects after an independent approval of a money proposal (called by financeApprove). */
+export async function proposeLateRefund(db: any, actorId: string, transactionId: string, note: string) {
+  const { data: tx, error } = await db.from("deal_transactions").select("id, kind, status, deal_id, amount, currency").eq("id", transactionId).maybeSingle();
+  if (error) throw error;
+  if (!tx || tx.kind !== "funding" || tx.status !== "succeeded") throw new Error("Only a confirmed payment can be refunded this way.");
+  const { data: deal, error: dealError } = await db.from("deals").select("id, ref, status").eq("id", tx.deal_id).maybeSingle();
+  if (dealError) throw dealError;
+  if (!deal || !CLOSED_DEAL_STATUSES.includes(deal.status)) throw new Error("Only a payment confirmed on a closed deal is refunded this way.");
+  const { data: refunds, error: refundError } = await db.from("deal_transactions").select("id").eq("original_transaction_id", tx.id).eq("kind", "refund").in("status", ["pending", "processing", "succeeded"]).limit(1);
+  if (refundError) throw refundError;
+  if ((refunds ?? []).length) throw new Error("A refund already exists for this payment.");
+  const payload = { environment: "sandbox", live: false, transaction_id: tx.id, deal_id: deal.id, amount: String(tx.amount), currency: tx.currency };
+  const id = await appendRecord(db, actorId, "refund_proposal", tx.id, payload,
+    `Refund ${formatMoney(Number(tx.amount), tx.currency)} paid on ${deal.ref} after the deal was ${deal.status} · ${note}`.slice(0, 2000));
+  return { ok: true, pending: true, proposalId: id };
+}
+
+/** Side effects after an independent approval of a money proposal (called by financeApprove and the retry). */
 export async function afterMoneyApproval(db: any, approverId: string, proposal: { id: string; kind: string; payload: any; actor_id: string }) {
   if (proposal.kind === "fee_override_proposal") {
     await db.from("deal_events").insert({
@@ -57,6 +80,17 @@ export async function afterMoneyApproval(db: any, approverId: string, proposal: 
     });
     return;
   }
+  if (proposal.kind === "refund_proposal") {
+    // The refund row was created with the approval (0041); confirm it like every other refund (simulated provider).
+    const { data: refund, error } = await db.from("deal_transactions").select("id, status").eq("original_transaction_id", String(proposal.payload?.transaction_id))
+      .eq("kind", "refund").in("status", ["pending", "processing"]).limit(1).maybeSingle();
+    if (error) throw error;
+    if (refund?.id) {
+      const [{ simulateProviderConfirm }, notify] = await Promise.all([import("@/lib/settlement.server"), import("@/lib/notify.server")]);
+      await simulateProviderConfirm(db, notify, [refund.id], 0);
+    }
+    return;
+  }
   if (proposal.kind === "settlement_proposal") {
     const [{ settleTransactionCore }, notify] = await Promise.all([import("@/lib/settlement.server"), import("@/lib/notify.server")]);
     await settleTransactionCore(db, notify, {
@@ -64,4 +98,25 @@ export async function afterMoneyApproval(db: any, approverId: string, proposal: 
       providerRef: proposal.payload?.provider_ref ?? null, reason: proposal.payload?.note ?? null, actorId: approverId,
     });
   }
+}
+
+/** Approved money proposals whose follow-up has not completed yet (transaction still pending or processing). */
+export async function unappliedMoneyApprovals(db: any) {
+  const { data: records, error } = await db.from("finance_records").select("id, kind, subject_id, payload, reason, created_at, actor_id")
+    .in("kind", ["settlement_proposal", "refund_proposal", "approval"]).order("created_at", { ascending: false }).limit(1000);
+  if (error) throw error;
+  const rows = (records ?? []) as any[];
+  const approved = new Set(rows.filter((r) => r.kind === "approval").map((r) => r.subject_id));
+  const candidates = rows.filter((r) => r.kind !== "approval" && approved.has(r.id));
+  if (!candidates.length) return [];
+  const txIds = candidates.map((r) => String(r.payload?.transaction_id));
+  const [{ data: settle }, { data: refunds }] = await Promise.all([
+    db.from("deal_transactions").select("id, status").in("id", txIds),
+    db.from("deal_transactions").select("id, status, original_transaction_id").eq("kind", "refund").in("original_transaction_id", txIds),
+  ]);
+  const open = (s: string) => ["pending", "processing"].includes(s);
+  return candidates.filter((r) => r.kind === "settlement_proposal"
+    ? (settle ?? []).some((t: any) => t.id === r.payload?.transaction_id && open(t.status))
+    : (refunds ?? []).some((t: any) => t.original_transaction_id === r.payload?.transaction_id && open(t.status)))
+    .map((r) => ({ id: r.id as string, kind: r.kind as string, reason: r.reason as string, created_at: r.created_at as string }));
 }

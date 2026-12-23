@@ -1,11 +1,13 @@
 -- 0041 (security review 23 Dec 2026): four-eyes money controls, per-user rate limits, leftover cleanup.
--- F-12  Fee waivers (special fee offers) and settlement confirmations become maker-checker proposals in finance_records:
+-- F-12  Fee waivers (special fee offers), settlement confirmations and refunds of payments confirmed on closed deals
+--       become maker-checker proposals in finance_records (at most one open proposal per item):
 --       finance staff propose, a second, independent admin approves (assertIndependentApprover in the server, proposer
 --       never approves in this function). The approved fee offer is applied here, only while the deal awaits funding.
 -- F-14/F-15  Service-only per-user rate limit (AI endpoints, party notifications).
 -- F-10  The temporary marketing endpoint is removed in code; its job table is dropped and its bucket made private.
 -- F-23  sec_cron_secret_to_vault() moves the cron bearer secret out of cron.job into Supabase Vault (run by the founder
---       after creating the Vault secret; see docs/finance-center/STATUS.md).
+--       after creating the Vault secret; see docs/finance-center/STATUS.md). Lovable's managed cron jobs may be rewritten
+--       with a plaintext secret when Lovable regenerates them: run the function again after any such change.
 -- Idempotent.
 
 -- F-12: new proposal kinds.
@@ -14,13 +16,14 @@ alter table public.finance_records add constraint finance_records_kind_check che
   'provider_proposal', 'routing_proposal', 'approval', 'reconciliation_import', 'reconciliation_resolution', 'routing_simulation',
   'export', 'price_book_proposal', 'routing_table_proposal', 'routing_mode_proposal', 'provider_profile_proposal',
   'provider_jobs_proposal', 'provider_limits_proposal', 'credential_proposal', 'rejection', 'connection_test',
-  'fee_override_proposal', 'settlement_proposal']));
+  'fee_override_proposal', 'settlement_proposal', 'refund_proposal']));
 
 create or replace function public.finance_append_record(_actor uuid, _kind text, _subject text, _payload jsonb, _reason text, _key uuid)
 returns uuid language plpgsql security definer set search_path = public as $$
 declare result uuid; proposed public.finance_records; oldrecord public.finance_records; admin_role boolean; changed integer;
+  ftx public.deal_transactions; d public.deals;
   admin_proposal_kinds text[] := array['provider_proposal','routing_proposal','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal'];
-  money_proposal_kinds text[] := array['fee_override_proposal','settlement_proposal'];
+  money_proposal_kinds text[] := array['fee_override_proposal','settlement_proposal','refund_proposal'];
   proposal_kinds text[] := admin_proposal_kinds || money_proposal_kinds;
 begin
 admin_role := public.has_role(_actor,'admin') or public.has_role(_actor,'super_admin');
@@ -40,6 +43,17 @@ if _kind in ('approval','rejection') then
 end if;
 if (_kind = any(proposal_kinds)) and (_payload->>'environment' is distinct from 'sandbox' or coalesce((_payload->>'live')::boolean,false)) then raise exception 'Live operations disabled'; end if;
 if _kind = 'fee_override_proposal' and (_payload->>'deal_id' is null or _payload->>'deal_id' <> _subject) then raise exception 'Fee proposal must name its deal'; end if;
+if _kind in ('settlement_proposal', 'refund_proposal') and (_payload->>'transaction_id' is null or _payload->>'transaction_id' <> _subject) then
+  raise exception 'Money proposal must name its transaction';
+end if;
+-- L5: at most one open (undecided) money proposal per kind and subject.
+if _kind = any(money_proposal_kinds) then
+  perform pg_advisory_xact_lock(hashtext('sec-money-proposal:' || _kind || ':' || _subject));
+  if exists (select 1 from public.finance_records p where p.kind = _kind and p.subject_id = _subject
+             and not exists (select 1 from public.finance_records x where x.subject_id = p.id::text and x.kind in ('approval', 'rejection'))) then
+    raise exception 'An open proposal already exists for this item; approve or reject it first';
+  end if;
+end if;
 insert into public.finance_records(actor_id,kind,subject_id,payload,reason,idempotency_key) values(_actor,_kind,_subject,_payload,_reason,_key) returning id into result;
 if _kind='approval' and proposed.kind='routing_mode_proposal' then
   update public.platform_settings set routing_mode = proposed.payload->>'mode', updated_at = now() where id = true;
@@ -51,6 +65,21 @@ if _kind='approval' and proposed.kind='fee_override_proposal' then
     where id = (proposed.payload->>'deal_id')::uuid and status = 'pending_funding';
   get diagnostics changed = row_count;
   if changed = 0 then raise exception 'The deal is no longer waiting for funding, so its fee can no longer change'; end if;
+end if;
+-- L6: refund of a payment confirmed after the deal was closed, created in the same transaction as the approval.
+if _kind='approval' and proposed.kind='refund_proposal' then
+  select * into ftx from public.deal_transactions where id = (proposed.payload->>'transaction_id')::uuid for update;
+  if not found or ftx.kind <> 'funding' or ftx.status <> 'succeeded' then raise exception 'The confirmed payment was not found'; end if;
+  select * into d from public.deals where id = ftx.deal_id for update;
+  if d.status not in ('cancelled', 'rejected', 'refunded', 'partially_refunded', 'released', 'completed') then
+    raise exception 'Only a payment confirmed on a closed deal is refunded this way';
+  end if;
+  if exists (select 1 from public.deal_transactions where original_transaction_id = ftx.id and kind = 'refund' and status in ('pending', 'processing', 'succeeded')) then
+    raise exception 'A refund already exists for this payment';
+  end if;
+  insert into public.deal_transactions(deal_id, kind, amount, fee, currency, status, provider, original_transaction_id, idempotency_key, note, created_by)
+    values (ftx.deal_id, 'refund', ftx.amount, 0, ftx.currency, 'processing', 'manual', ftx.id, d.ref || '-REFUND-LATE-' || left(ftx.id::text, 8),
+      'Refund of a payment confirmed after the deal closed (approved by a second staff member)', _actor);
 end if;
 if proposed.kind='credential_proposal' and _kind='approval' then
   if proposed.payload->>'action' = 'remove' then
@@ -122,7 +151,8 @@ begin
   end loop;
   return n;
 end $$;
-revoke all on function public.sec_cron_secret_to_vault(text) from public, anon, authenticated;
+-- Run only by the founder in the SQL editor (as postgres); not callable through the API, not even with the service key.
+revoke all on function public.sec_cron_secret_to_vault(text) from public, anon, authenticated, service_role;
 
 -- F-14: a party's chat message is always recorded as a party message under the party's own profile name; only staff
 -- (server or admin) messages can carry the staff label.
@@ -145,3 +175,34 @@ begin
     create trigger sec_guard_party_message before insert on public.deal_messages for each row execute function public.sec_guard_party_message();
   end if;
 end $$;
+
+-- F-07 / QA M3: server-side inactivity limit for staff sessions, per Supabase session id. Once a session has been idle
+-- longer than the limit it stays expired; the staff member signs in again (a new session id).
+create table if not exists public.sec_staff_sessions (
+  session_id text primary key, user_id uuid not null, first_seen timestamptz not null default now(),
+  last_seen timestamptz not null default now(), expired_at timestamptz);
+alter table public.sec_staff_sessions enable row level security;
+revoke all on table public.sec_staff_sessions from public, anon, authenticated;
+grant select, insert, update, delete on table public.sec_staff_sessions to service_role;
+
+create or replace function public.sec_staff_session_touch(_session text, _user uuid, _idle_seconds integer)
+returns boolean language plpgsql security definer set search_path = public as $$
+declare s public.sec_staff_sessions;
+begin
+  if _session is null or _user is null or _idle_seconds < 60 then return false; end if;
+  select * into s from public.sec_staff_sessions where session_id = _session for update;
+  if not found then
+    insert into public.sec_staff_sessions(session_id, user_id) values (_session, _user) on conflict (session_id) do nothing;
+    return true;
+  end if;
+  if s.user_id <> _user or s.expired_at is not null then return false; end if;
+  if s.last_seen < now() - make_interval(secs => _idle_seconds) then
+    update public.sec_staff_sessions set expired_at = now() where session_id = _session;
+    return false;
+  end if;
+  update public.sec_staff_sessions set last_seen = now() where session_id = _session;
+  delete from public.sec_staff_sessions where last_seen < now() - interval '30 days';
+  return true;
+end $$;
+revoke all on function public.sec_staff_session_touch(text, uuid, integer) from public, anon, authenticated;
+grant execute on function public.sec_staff_session_touch(text, uuid, integer) to service_role;

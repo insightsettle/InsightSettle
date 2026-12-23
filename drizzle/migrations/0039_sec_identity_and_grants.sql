@@ -7,7 +7,7 @@
 --       Kept (reviewed): business_profiles / payout_accounts own-row writes (triggers force pending / unverified and reset
 --       verification when key fields change), deal attachments, messages, ratings, notifications read flag, dispute
 --       evidence, auction organiser CRUD (auction triggers), staff settings tables.
--- F-17  Storage buckets get server-side size limits and a file-type allowlist.
+-- F-17  Storage buckets get server-side size limits and a file-type allowlist (deal files also accept dispute videos).
 -- F-21  has_role() answers about another user only for staff or the server; trigger functions and the beneficiary check
 --       are no longer executable through the API.
 -- F-22  anon and authenticated lose TRUNCATE, TRIGGER and REFERENCES everywhere, and anon loses all table writes.
@@ -18,7 +18,8 @@ create or replace function public.protect_profile_fields()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare uid uuid := auth.uid();
 begin
-  if uid is null or public.has_role(uid, 'admin') then return new; end if;
+  -- Only the server (service role, no signed-in user) changes protected fields; staff use server functions (L3).
+  if uid is null then return new; end if;
   if tg_op = 'INSERT' then
     new.verification_status := 'pending';
     new.account_state := 'active';
@@ -45,6 +46,8 @@ drop trigger if exists protect_profile_fields on public.profiles;
 create trigger protect_profile_fields before insert or update on public.profiles
   for each row execute function public.protect_profile_fields();
 
+-- Staff no longer edit other members' profiles from the browser (L3): staff changes go through audited server functions.
+drop policy if exists profiles_update_staff on public.profiles;
 -- Column-level grants: what a member may change on their own row (RLS still limits it to their own row).
 revoke update on public.profiles from anon, authenticated;
 grant update (full_name, phone, nationality, date_of_birth, id_type, id_number, address, country, organises_auctions)
@@ -53,18 +56,18 @@ grant update (full_name, phone, nationality, date_of_birth, id_type, id_number, 
 -- F-03: staff (even admins) never verify their own business or bank account from the browser.
 create or replace function public.protect_business_verification()
 returns trigger language plpgsql security definer set search_path = public as $$
-declare uid uuid := auth.uid(); staff boolean;
+declare uid uuid := auth.uid();
 begin
+  -- Business verification is decided only by the server (verifyBusinessProfile, audited); browser writes never change it.
   if uid is null then return new; end if;
-  staff := public.has_role(uid, 'admin') or public.has_role(uid, 'staff');
   if tg_op = 'INSERT' then
     new.verification_status := 'pending';
     return new;
   end if;
-  if new.verification_status is distinct from old.verification_status and (not staff or new.user_id = uid) then
+  if new.verification_status is distinct from old.verification_status then
     raise exception 'Only Insight staff can verify a business.';
   end if;
-  if not staff and old.verification_status = 'verified' and (new.legal_name is distinct from old.legal_name
+  if old.verification_status = 'verified' and (new.legal_name is distinct from old.legal_name
      or new.registration_number is distinct from old.registration_number or new.country is distinct from old.country
      or new.authorized_person is distinct from old.authorized_person or new.tax_number is distinct from old.tax_number) then
     new.verification_status := 'pending';
@@ -72,10 +75,12 @@ begin
   return new;
 end $$;
 
+-- M1: for every signed-in caller (members and staff alike) a change of IBAN, holder name, currency or country resets the
+-- verification, and nobody verifies a bank account from the browser. Only the server (service role) verifies.
 create or replace function public.protect_payout_verified()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  if auth.uid() is not null and (not public.has_role(auth.uid(), 'admin') or new.user_id = auth.uid()) then
+  if auth.uid() is not null then
     if tg_op = 'INSERT' then
       new.verified := false;
     elsif new.iban is distinct from old.iban or new.account_name is distinct from old.account_name
@@ -87,6 +92,12 @@ begin
   end if;
   return new;
 end $$;
+-- Members edit only their own payout account and business details; the staff branch of the policies is removed, so a
+-- staff change goes through a server function (verification: verifyPayoutAccount / verifyBusinessProfile, audited).
+drop policy if exists pa_upd on public.payout_accounts;
+create policy pa_upd on public.payout_accounts for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+drop policy if exists bp_upd on public.business_profiles;
+create policy bp_upd on public.business_profiles for update to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
 drop trigger if exists protect_payout_verified on public.payout_accounts;
 create trigger protect_payout_verified before insert or update on public.payout_accounts
   for each row execute function public.protect_payout_verified();
@@ -180,6 +191,10 @@ begin
   loop
     execute format('revoke execute on function %s from public, anon, authenticated', r.sig);
   end loop;
+  -- The snapshot helper takes the deals row type (partner_deal_snapshot(deals)); guard both possible signatures.
+  if to_regprocedure('public.partner_deal_snapshot(public.deals)') is not null then
+    revoke execute on function public.partner_deal_snapshot(public.deals) from public, anon, authenticated;
+  end if;
   if to_regprocedure('public.partner_deal_snapshot(uuid)') is not null then
     revoke execute on function public.partner_deal_snapshot(uuid) from public, anon, authenticated;
   end if;
@@ -189,8 +204,11 @@ end $$;
 do $$
 begin
   if to_regclass('storage.buckets') is not null then
-    update storage.buckets set file_size_limit = 10485760,
-      allowed_mime_types = array['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic',
+    -- Deal files include dispute evidence videos (M2): the bucket limit is 100 MB; the app keeps documents and images
+    -- at 10 MB (a bucket has one size limit). Same list as src/lib/upload-policy.ts.
+    update storage.buckets set file_size_limit = 104857600,
+      allowed_mime_types = array['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/gif',
+        'video/mp4', 'video/quicktime', 'video/webm',
         'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
       where id = 'deal-files';

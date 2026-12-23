@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { notifyDealActivity } from "@/lib/notifications.functions";
+import { dealFileProblem } from "@/lib/upload-policy";
 
 export type DealMessage = {
   id: string;
@@ -123,7 +124,8 @@ export async function listAttachments(dealId: string) {
 
 export async function uploadDealFile(dealId: string, file: File, category: string) {
   const user = await currentUser();
-  if (file.size > 10 * 1024 * 1024) throw new Error("Each file must be 10 MB or smaller.");
+  const problem = dealFileProblem(file);
+  if (problem) throw new Error(problem);
   const safe = file.name.replace(/[^\w.\-]+/g, "_").slice(0, 80);
   const path = `${dealId}/${Date.now()}-${safe}`;
   const up = await supabase.storage.from("deal-files").upload(path, file);

@@ -5,6 +5,7 @@
  */
 import { createHmac, randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { legacyIssues } from "@/lib/zod-legacy";
 
 export const PARTNER_API_VERSION = "v1";
 export const RATE_LIMIT_PER_MINUTE = 120;
@@ -153,5 +154,5 @@ export const apiError = (status: number, code: string, message: string): Partner
 
 /** Zod issues → one readable 400 with the field paths. */
 export function validationError(e: z.ZodError) {
-  return { status: 400, code: "invalid_request", message: "Some fields are missing or invalid.", issues: e.issues.map((i) => ({ path: i.path.join("."), message: i.message })) };
+  return { status: 400, code: "invalid_request", message: "Some fields are missing or invalid.", issues: legacyIssues(e.issues as any) };
 }

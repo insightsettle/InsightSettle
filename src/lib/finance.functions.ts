@@ -15,7 +15,7 @@ export type FinanceTransaction = { id:string; deal_id:string; deal_ref:string; b
 export type FinanceRecord = { id:string;actor_id:string;kind:string;subject_id:string;payload:any;reason:string;created_at:string };
 async function checked(query: PromiseLike<any>) { const r = await query; if (r.error) throw new Error(r.error.message); return r.data; }
 async function staff(context:any, capability:'read'|'finance'|'admin'='read') { const { requireStaffAccess } = await import('./staff-auth.server'); return requireStaffAccess(context,capability); }
-const PROPOSAL_KINDS=new Set(['provider_proposal','routing_proposal','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal','fee_override_proposal','settlement_proposal']);
+const PROPOSAL_KINDS=new Set(['provider_proposal','routing_proposal','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal','fee_override_proposal','settlement_proposal','refund_proposal']);
 async function append(db:any, context:any, kind:string, subject:string, payload:any, why:string, key:string) {
   // Every proposal path goes through here: a proposer's staff access must be at least 24 hours old.
   if(PROPOSAL_KINDS.has(kind)){ const { assertEstablishedProposer } = await import('./approver-independence.server'); await assertEstablishedProposer(db,context.userId); }
@@ -61,8 +61,28 @@ export const financeApprove = createServerFn({method:'POST'}).middleware([requir
   }
   const approvalId=String(await append(db,context,'approval',data.id,{environment:'sandbox'},data.reason,data.key));
   // F-12: money proposals take effect only now, after the independent approval (the fee offer is applied by the database).
-  if(proposal?.kind==='fee_override_proposal'||proposal?.kind==='settlement_proposal'){ const { afterMoneyApproval } = await import('./four-eyes-money.server'); await afterMoneyApproval(db,context.userId,proposal); }
-  return {id:approvalId};
+  // L5: if the follow-up fails, the approval stays recorded; the item is listed under "Approved, not yet applied" for a retry.
+  if(proposal&&['fee_override_proposal','settlement_proposal','refund_proposal'].includes(proposal.kind)){
+    const { afterMoneyApproval } = await import('./four-eyes-money.server');
+    try { await afterMoneyApproval(db,context.userId,proposal); }
+    catch(e){ const message=e instanceof Error?e.message:String(e); console.error('[four-eyes] follow-up failed',data.id,message); return {id:approvalId,applied:false,error:`Approved, but not applied yet: ${message}. Retry it under "Approved, not yet applied".`}; }
+  }
+  return {id:approvalId,applied:true};
+});
+export const financeUnappliedApprovals = createServerFn({method:'GET'}).middleware([requireSupabaseAuth]).handler(async({context})=>{
+  const db=await staff(context,'finance'); const { unappliedMoneyApprovals } = await import('./four-eyes-money.server'); return unappliedMoneyApprovals(db);
+});
+export const financeRetryApproval = createServerFn({method:'POST'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({id:z.string().uuid()}).parse(i)).handler(async({context,data})=>{
+  const db=await staff(context,'admin');
+  const proposal=await checked(db.from('finance_records').select('id,kind,payload,actor_id,created_at,subject_id').eq('id',data.id).maybeSingle());
+  if(!proposal||!['settlement_proposal','refund_proposal'].includes(proposal.kind))throw new Error('Proposal not found');
+  const approval=await checked(db.from('finance_records').select('id').eq('kind','approval').eq('subject_id',data.id).maybeSingle());
+  if(!approval)throw new Error('This proposal is not approved');
+  const { afterMoneyApproval } = await import('./four-eyes-money.server'); await afterMoneyApproval(db,context.userId,proposal);
+  return {ok:true};
+});
+export const financeProposeLateRefund = createServerFn({method:'POST'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({transactionId:z.string().uuid(),note:reason}).parse(i)).handler(async({context,data})=>{
+  const db=await staff(context,'finance'); const { proposeLateRefund } = await import('./four-eyes-money.server'); return proposeLateRefund(db,context.userId,data.transactionId,data.note);
 });
 export const financeSimulate = createServerFn({method:'POST'}).middleware([requireSupabaseAuth]).inputValidator(i=>z.object({rule:ruleSchema,amount,country:z.enum(['SA','BH','AE','KW','OM','QA']),currency,method:z.enum(['mada','credit_card','bank_transfer']),previousOutcome:z.enum(['none','failed_safe','unknown','succeeded']),reason,key:z.string().uuid()}).parse(i)).handler(async({context,data})=>{
   const db=await staff(context,'finance');
@@ -100,7 +120,7 @@ const priceRowSchema = z.object({ provider:providerCode, method:methodCode, coun
 const ruleRowSchema = z.object({ id:z.string().min(1).max(20), priority:z.number().int().min(0).max(100000), enabled:z.boolean(), dealType:z.enum(['goods','services','contracting','freelance','auction','any']).optional(), payerCountry:z.string().max(8).optional(), payInCurrency:z.string().max(8).optional(), method:z.union([methodCode,z.literal('any')]).optional(), payeeCountry:z.string().max(8).optional(), payoutCurrency:z.string().max(8).optional(), minAmount:z.number().nullable().optional(), maxAmount:z.number().nullable().optional(), maxHoldingDays:z.number().nullable().optional(), outsideSaudi:z.boolean().optional(), action:z.union([z.object({provider:providerCode}),z.object({strategy:z.literal('cheapest')})]) });
 async function routingState(db:any){
   const { effectiveConfig } = await import('./finance/price-book');
-  const records = await checked(db.from('finance_records').select('id,actor_id,kind,subject_id,payload,reason,created_at').in('kind',['approval','rejection','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal','connection_test','fee_override_proposal','settlement_proposal']).order('created_at').limit(2000)) as FinanceRecord[];
+  const records = await checked(db.from('finance_records').select('id,actor_id,kind,subject_id,payload,reason,created_at').in('kind',['approval','rejection','price_book_proposal','routing_table_proposal','routing_mode_proposal','provider_profile_proposal','provider_jobs_proposal','provider_limits_proposal','credential_proposal','connection_test','fee_override_proposal','settlement_proposal','refund_proposal']).order('created_at').limit(2000)) as FinanceRecord[];
   const settings = await checked(db.from('platform_settings').select('routing_mode,cross_provider_settlement').eq('id',true).single());
   return { records, ...effectiveConfig(records), mode: settings.routing_mode as 'simulated_only'|'price_book_sandbox', crossProviderSettlement: Boolean(settings.cross_provider_settlement) };
 }

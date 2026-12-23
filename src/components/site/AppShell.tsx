@@ -49,9 +49,10 @@ export function AppShell({ children, navigation, title, staff = false, mobileNav
   const expire = useCallback(async () => {
     await queryClient.cancelQueries();
     queryClient.clear();
-    await supabase.auth.signOut({ scope: "local" });
+    // Staff: every session of the account ends (a stolen staff token on another device stops too). Members: this browser.
+    await supabase.auth.signOut({ scope: staff ? "global" : "local" });
     navigate({ to: "/auth", replace: true });
-  }, [queryClient, navigate]);
+  }, [queryClient, navigate, staff]);
   useSessionTimeouts(staff ? "staff" : "member", expire);
   const sidebar = (
     <div className="flex min-h-full flex-col p-5" data-no-localize>

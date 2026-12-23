@@ -16,6 +16,7 @@ import {
   uploadDealFile,
 } from "@/lib/deal-actions";
 import type { DealRow } from "@/lib/deals";
+import { DEAL_FILE_ACCEPT, EVIDENCE_ACCEPT } from "@/lib/upload-policy";
 import { useLocale } from "@/lib/locale";
 import { formatMoney } from "@/lib/money";
 import { cancelDeal, openDisputeCase } from "@/lib/operations.functions";
@@ -104,7 +105,7 @@ export function DisputePanel({ deal, isParty }: { deal: DealRow & { deal_type?: 
         {d.status !== "resolved" && isParty && (
           <div className="mt-3 space-y-2">
             <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder={text("Add your response or evidence note", "أضف ردك أو ملاحظة الإثبات")} />
-            <input type="file" accept="image/*,video/*,application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="w-full min-w-0 text-xs" />
+            <input type="file" accept={EVIDENCE_ACCEPT} onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="w-full min-w-0 text-xs" />
             <Button
               size="sm"
               variant="outline"
@@ -264,6 +265,7 @@ export function AttachmentsCard({ deal, isParty }: { deal: DealRow; isParty: boo
             </select>
             <input
               type="file"
+              accept={DEAL_FILE_ACCEPT}
               disabled={busy}
               className="w-full min-w-0 text-xs"
               onChange={async (e) => {

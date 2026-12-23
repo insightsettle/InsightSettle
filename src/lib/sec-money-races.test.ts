@@ -76,7 +76,7 @@ function suite(name: string, connect: () => Promise<{ q: Q; close: () => Promise
 
     it("F-02: buyer release and the automatic release fired at once never both pay out", async () => {
       for (let i = 0; i < 15; i++) {
-        const id = await deal(q, "delivered", { tracking: "TRK-1", shipped_at: new Date().toISOString(), shipping_status: "delivered" });
+        const id = await deal(q, "delivered", { tracking: "TRK-100001", shipped_at: new Date().toISOString(), shipping_status: "delivered" });
         await Promise.allSettled([buyerRelease(q, id), q(`SELECT run_auto_release()`)]);
         expect(await releases(q, id)).toBe(1);
       }
@@ -150,7 +150,7 @@ function suite(name: string, connect: () => Promise<{ q: Q; close: () => Promise
 
     it("F-16: automatic release needs delivery evidence; the seller's word alone waits for the buyer", async () => {
       const bare = await deal(q, "delivered");
-      const tracked = await deal(q, "delivered", { tracking: "TRK-9", shipped_at: new Date().toISOString() });
+      const tracked = await deal(q, "delivered", { tracking: "TRK-900009", shipped_at: new Date().toISOString() });
       const proof = await deal(q, "delivered", { shipping_status: "not_required" });
       await q(`INSERT INTO deal_attachments(deal_id, uploaded_by, category) VALUES ($1, $2, 'delivery_proof')`, [proof, SELLER]);
       const buyerFile = await deal(q, "delivered", { shipping_status: "not_required" });
@@ -161,6 +161,28 @@ function suite(name: string, connect: () => Promise<{ q: Q; close: () => Promise
       expect(await releases(q, tracked)).toBe(1);
       expect(await releases(q, proof)).toBe(1);
       expect(await q(`SELECT has_function_privilege('anon', 'public.run_auto_release()', 'execute') a`)).toEqual([{ a: false }]);
+    });
+
+    it("L1: a tracking value needs at least 6 letters or digits", async () => {
+      const short = await deal(q, "delivered", { tracking: "x-1", shipped_at: new Date().toISOString() });
+      await q(`SELECT run_auto_release()`);
+      expect(await releases(q, short)).toBe(0);
+    });
+
+    it("L2: after a failed automatic release the next run retries with a new attempt key", async () => {
+      const id = await deal(q, "delivered", { tracking: "TRK-555555", shipped_at: new Date().toISOString() });
+      await q(`SELECT run_auto_release()`);
+      await q(`UPDATE deal_transactions SET status='failed' WHERE deal_id=$1 AND kind='release'`, [id]);
+      await q(`SELECT run_auto_release()`);
+      const keys = (await q(`SELECT idempotency_key k, status FROM deal_transactions WHERE deal_id=$1 AND kind='release' ORDER BY created_at`, [id])).map((r: any) => `${String(r.k).replace(/^DL-[^-]+-[^-]+-/, "")}:${r.status}`);
+      expect(keys).toEqual(["RELEASE-AUTO:failed", "RELEASE-AUTO-2:processing"]);
+    });
+
+    it("L9: a frozen deal cannot be released by the buyer, re-checked under the lock", async () => {
+      const id = await deal(q, "held");
+      await q(`UPDATE deals SET frozen = true WHERE id=$1`, [id]);
+      await expect(buyerRelease(q, id)).rejects.toThrow(/on hold by Insight/);
+      expect(await releases(q, id)).toBe(0);
     });
   });
 }

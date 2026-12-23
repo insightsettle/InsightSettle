@@ -5,6 +5,8 @@
 --       on a deal that is cancelled or otherwise closed.
 -- F-16  Automatic release after the inspection period needs delivery evidence (tracking recorded with the shipment, or a
 --       proof-of-delivery / shipping document uploaded by the seller). Without it the funds wait for the buyer.
+--       A tracking value needs at least 6 letters or digits. After a failed automatic release the next run retries with a
+--       new attempt key (<ref>-RELEASE-AUTO-<n>) instead of skipping the deal forever.
 -- Idempotent. Refuses to run (and changes nothing) when existing rows already break one of the new unique rules.
 
 do $$
@@ -56,6 +58,7 @@ begin
   if d.status not in ('held', 'delivered', 'under_review') then
     raise exception 'Funds can only be released while they are protected in escrow.';
   end if;
+  if d.frozen then raise exception 'This deal is on hold by Insight, so funds cannot be released now.'; end if;
   if _key is null or length(_key) < 8 then raise exception 'An idempotency key is required'; end if;
   insert into public.deal_transactions(deal_id, kind, amount, fee, currency, status, provider, note, created_by, idempotency_key)
     values (_deal, 'release', _amount, coalesce(_fee, 0), _currency, 'processing', coalesce(_provider, 'manual'), left(_note, 500), _actor, _key)
@@ -121,7 +124,7 @@ returns boolean language sql stable security definer set search_path = public as
   select exists (
       select 1 from public.deals d
       where d.id = _deal and d.shipping_status is distinct from 'not_required' and d.shipped_at is not null
-        and nullif(trim(coalesce(d.shipping_tracking, '')), '') is not null)
+        and length(regexp_replace(coalesce(d.shipping_tracking, ''), '[^A-Za-z0-9]', '', 'g')) >= 6)
     or exists (
       select 1 from public.deal_attachments a join public.deals d on d.id = a.deal_id
       where a.deal_id = _deal and a.uploaded_by is distinct from d.buyer_id
@@ -134,7 +137,7 @@ grant execute on function public.sec_has_delivery_evidence(uuid) to service_role
 -- delivery evidence; a non-auction release locks the deal row like the buyer release and never inserts a second one.
 create or replace function public.run_auto_release()
 returns integer language plpgsql security definer set search_path = public as $$
-declare r record; n int := 0; tx uuid;
+declare r record; n int := 0; tx uuid; attempt int; release_key text;
 begin
   for r in select * from deals where status = 'delivered' and auto_release_enabled and not frozen
            and auto_release_at is not null and auto_release_at <= now()
@@ -148,8 +151,12 @@ begin
       perform 1 from deals where id = r.id and status = 'delivered' for update;
       if not found then continue; end if;
       tx := null;
+      -- One key per attempt: a failed automatic release is retried on the next run (L2).
+      select count(*) + 1 into attempt from deal_transactions
+        where deal_id = r.id and kind = 'release' and status in ('failed', 'cancelled') and idempotency_key like r.ref || '-RELEASE-AUTO%';
+      release_key := r.ref || '-RELEASE-AUTO' || case when attempt > 1 then '-' || attempt else '' end;
       insert into deal_transactions(deal_id, kind, amount, currency, status, provider, note, idempotency_key)
-        values (r.id, 'release', r.amount, r.currency, 'processing', 'manual', 'Automatic release after the inspection period', r.ref || '-RELEASE-AUTO')
+        values (r.id, 'release', r.amount, r.currency, 'processing', 'manual', 'Automatic release after the inspection period', release_key)
         on conflict do nothing
         returning id into tx;
       if tx is null then continue; end if;

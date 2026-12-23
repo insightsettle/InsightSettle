@@ -1,5 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { legacyIssues } from "@/lib/zod-legacy";
+
 /**
  * Mobile API v1 (Flutter client). Every action calls the same server function the web app uses, so the
  * rules, prices, quotes, ledger and notifications are identical on web and mobile.
@@ -72,8 +74,8 @@ function errorResponse(e: unknown) {
   // zod validation errors arrive as a JSON list of issues.
   if (message.startsWith("[")) {
     try {
-      const issues = JSON.parse(message) as { path?: (string | number)[]; message?: string }[];
-      return json({ error: "Some details are missing or invalid.", issues: issues.map((i) => ({ path: (i.path ?? []).join("."), message: i.message })) }, 400);
+      const issues = JSON.parse(message) as Parameters<typeof legacyIssues>[0];
+      return json({ error: "Some details are missing or invalid.", issues: legacyIssues(issues) }, 400);
     } catch {
       /* fall through */
     }

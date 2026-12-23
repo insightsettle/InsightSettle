@@ -3,6 +3,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { ownKycPath } from "./kyc.functions";
+import { DEAL_FILE_TYPES, dealFileProblem, VIDEO_MAX_BYTES } from "./upload-policy";
 
 /**
  * Security review F-03 (KYB bypass), F-04 (identity locked after KYC), F-05 (legacy direct writes), F-21 (has_role
@@ -45,10 +46,17 @@ const SCHEMA = `
   ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
   CREATE POLICY profiles_select ON public.profiles FOR SELECT TO authenticated USING (true);
   CREATE POLICY profiles_update_own ON public.profiles FOR UPDATE TO authenticated USING (auth.uid() = id) WITH CHECK (auth.uid() = id);
+  CREATE POLICY profiles_update_staff ON public.profiles FOR UPDATE TO authenticated USING (public.has_role(auth.uid(), 'admin')) WITH CHECK (public.has_role(auth.uid(), 'admin'));
   ALTER TABLE public.business_profiles ENABLE ROW LEVEL SECURITY;
-  CREATE POLICY bp_all ON public.business_profiles FOR ALL TO authenticated USING (true) WITH CHECK (true);
+  CREATE POLICY bp_read ON public.business_profiles FOR SELECT TO authenticated USING (true);
+  CREATE POLICY bp_ins ON public.business_profiles FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id);
+  CREATE POLICY bp_upd ON public.business_profiles FOR UPDATE TO authenticated USING (auth.uid() = user_id OR public.has_role(auth.uid(), 'admin')) WITH CHECK (auth.uid() = user_id OR public.has_role(auth.uid(), 'admin'));
+  CREATE SCHEMA storage; CREATE TABLE storage.buckets (id text PRIMARY KEY, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+  INSERT INTO storage.buckets(id, public) VALUES ('deal-files', false), ('kyc-documents', false), ('auction-photos', false);
   ALTER TABLE public.payout_accounts ENABLE ROW LEVEL SECURITY;
-  CREATE POLICY pa_all ON public.payout_accounts FOR ALL TO authenticated USING (true) WITH CHECK (true);
+  CREATE POLICY pa_read ON public.payout_accounts FOR SELECT TO authenticated USING (true);
+  CREATE POLICY pa_ins ON public.payout_accounts FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id AND verified = false);
+  CREATE POLICY pa_upd ON public.payout_accounts FOR UPDATE TO authenticated USING (auth.uid() = user_id OR public.has_role(auth.uid(), 'admin')) WITH CHECK (auth.uid() = user_id OR public.has_role(auth.uid(), 'admin'));
   ALTER TABLE public.auctions ENABLE ROW LEVEL SECURITY;
   CREATE POLICY auctions_organiser ON public.auctions FOR ALL TO authenticated USING (organiser_id = auth.uid()) WITH CHECK (organiser_id = auth.uid());
   ALTER TABLE public.deals ENABLE ROW LEVEL SECURITY;
@@ -137,6 +145,47 @@ describe("0039 identity and grants (PGlite, real migration)", () => {
     await as(OTHER, `INSERT INTO payout_accounts(user_id, account_name, iban, verified) VALUES ('${OTHER}', 'Other', 'SA0000000000000000000000', true)`);
     expect(await one(`SELECT verified FROM payout_accounts WHERE user_id='${OTHER}'`)).toEqual({ verified: false });
     await expect(as(OTHER, `UPDATE payout_accounts SET verified=true WHERE user_id='${OTHER}'`)).rejects.toThrow(/Only Insight staff/);
+  });
+
+  it("M1: anyone signed in who changes bank details resets verification; nobody verifies from the browser", async () => {
+    await db.exec(`INSERT INTO payout_accounts(user_id, account_name, iban, currency, country, verified) VALUES ('${MEMBER}', 'Fictional Member', 'SA0380000000608010167519', 'SAR', 'SA', true)`);
+    // The admin policy branch is gone: an admin's browser update of someone else's account touches no row.
+    const r = await as(ADMIN, `UPDATE payout_accounts SET iban='SA4420000001234567891234' WHERE user_id='${MEMBER}'`);
+    expect(r.affectedRows ?? 0).toBe(0);
+    expect(await one(`SELECT iban, verified FROM payout_accounts WHERE user_id='${MEMBER}'`)).toEqual({ iban: "SA0380000000608010167519", verified: true });
+    // Even through a permissive policy, the trigger resets verification for any signed-in caller, admin included.
+    await db.exec(`CREATE POLICY pa_test_admin ON payout_accounts FOR UPDATE TO authenticated USING (public.has_role(auth.uid(), 'admin')) WITH CHECK (true)`);
+    await as(ADMIN, `UPDATE payout_accounts SET iban='SA4420000001234567891234' WHERE user_id='${MEMBER}'`);
+    expect(await one(`SELECT verified FROM payout_accounts WHERE user_id='${MEMBER}'`)).toEqual({ verified: false });
+    await expect(as(ADMIN, `UPDATE payout_accounts SET verified=true WHERE user_id='${MEMBER}'`)).rejects.toThrow(/Only Insight staff/);
+    await db.exec(`DROP POLICY pa_test_admin ON payout_accounts`);
+    // The server (service role, no signed-in user) verifies.
+    await db.exec(`UPDATE payout_accounts SET verified=true WHERE user_id='${MEMBER}'`);
+    expect(await one(`SELECT verified FROM payout_accounts WHERE user_id='${MEMBER}'`)).toEqual({ verified: true });
+  });
+
+  it("L3: an admin cannot edit a verified member's identity from the browser", async () => {
+    const r = await as(ADMIN, `UPDATE profiles SET phone='+966500000009' WHERE id='${MEMBER}'`);
+    expect(r.affectedRows ?? 0).toBe(0); // the staff update policy is gone
+    expect((await db.query(`SELECT 1 FROM pg_policies WHERE policyname='profiles_update_staff'`)).rows).toHaveLength(0);
+    await db.exec(`CREATE POLICY profiles_test_admin ON profiles FOR UPDATE TO authenticated USING (public.has_role(auth.uid(), 'admin')) WITH CHECK (true)`);
+    await expect(as(ADMIN, `UPDATE profiles SET full_name='Changed By Admin' WHERE id='${MEMBER}'`)).rejects.toThrow(/locked/);
+    await expect(as(ADMIN, `UPDATE profiles SET verification_status='pending' WHERE id='${MEMBER}'`)).rejects.toThrow(/permission denied|Only Insight/);
+    await db.exec(`DROP POLICY profiles_test_admin ON profiles`);
+  });
+
+  it("M2: deal files accept dispute videos and GIFs (100 MB) and still block other types", async () => {
+    const b = await one(`SELECT file_size_limit::int8::text l, allowed_mime_types t FROM storage.buckets WHERE id='deal-files'`);
+    expect(b.l).toBe(String(VIDEO_MAX_BYTES));
+    expect([...b.t].sort()).toEqual([...DEAL_FILE_TYPES].sort()); // migration and app list stay in step
+    expect(b.t).not.toContain("text/html");
+    expect((await one(`SELECT allowed_mime_types t FROM storage.buckets WHERE id='kyc-documents'`)).t).not.toContain("video/mp4");
+    expect(dealFileProblem({ type: "video/mp4", size: 80 * 1024 * 1024 })).toBeNull();
+    expect(dealFileProblem({ type: "video/quicktime", size: 101 * 1024 * 1024 })).toMatch(/100 MB/);
+    expect(dealFileProblem({ type: "image/gif", size: 1024 })).toBeNull();
+    expect(dealFileProblem({ type: "application/pdf", size: 11 * 1024 * 1024 })).toMatch(/10 MB/);
+    expect(dealFileProblem({ type: "text/html", size: 10 })).toMatch(/not accepted/);
+    expect(dealFileProblem({ type: "video/x-msvideo", size: 10 })).toMatch(/not accepted/);
   });
 
   it("F-21 / F-22: no role oracle about other users, no TRUNCATE, no anon writes, trigger functions not callable", async () => {

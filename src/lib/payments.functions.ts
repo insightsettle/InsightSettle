@@ -142,6 +142,8 @@ export const requestFundsRelease = createServerFn({ method: "POST" })
       // The database guard (0048) refuses a release that races a cancellation approval.
       if (/cancellation request/i.test(String(error?.message ?? "")))
         return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: RELEASE_PAUSED_MESSAGE };
+      if (/on hold by Insight/i.test(String(error?.message ?? "")))
+        return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: "This deal is on hold by Insight, so funds cannot be released now. Contact support." };
       if (/only be released while/i.test(String(error?.message ?? "")))
         return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: "Funds can only be released while they are protected in escrow." };
       throw error;

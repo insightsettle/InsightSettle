@@ -5,17 +5,50 @@
 -- F-09  audit_logs, ledger_entries, tax_invoices and finance_records are append-only: UPDATE, DELETE and TRUNCATE are
 --       refused. Controlled exceptions: the staff demo reset may delete ledger rows and invoices (insight.demo_reset), and
 --       a future service-only retention purge may delete expired rows (insight.retention_purge). Corrections are new rows.
---       Full ID numbers and IBANs are masked (last 4 only) in audit copies, including existing rows.
+--       ID numbers, IBANs, registration and tax numbers are masked to their last 4 characters and dates of birth hidden in
+--       audit copies (existing rows included), each with a keyed hash so a changed value stays detectable.
 --       Audit triggers are added to the business, money, auction, settings and evidence tables that had none.
 -- Idempotent.
 
 alter table public.audit_logs add column if not exists user_agent text;
 alter table public.audit_logs add column if not exists actor_source text;
 
--- Masks values of sensitive keys (any depth) to their last 4 characters.
+-- Audit pepper (QA L4): a random secret for keyed hashes in audit copies, so a changed IBAN or ID number stays detectable
+-- without storing it. A Vault secret named insight_audit_pepper takes precedence when it exists. Service-only.
+create table if not exists public.sec_audit_secret (id boolean primary key default true check (id), pepper text not null);
+alter table public.sec_audit_secret enable row level security;
+revoke all on table public.sec_audit_secret from public, anon, authenticated;
+insert into public.sec_audit_secret(id, pepper)
+  values (true, encode(sha256(convert_to(gen_random_uuid()::text || gen_random_uuid()::text || clock_timestamp()::text, 'UTF8')), 'hex'))
+  on conflict (id) do nothing;
+
+create or replace function public.sec_audit_pepper()
+returns text language plpgsql stable security definer set search_path = public as $$
+declare p text;
+begin
+  if to_regclass('vault.decrypted_secrets') is not null then
+    begin
+      execute 'select decrypted_secret from vault.decrypted_secrets where name = $1 limit 1' into p using 'insight_audit_pepper';
+    exception when others then p := null;
+    end;
+  end if;
+  if p is null or p = '' then select pepper into p from public.sec_audit_secret where id; end if;
+  return p;
+end $$;
+revoke all on function public.sec_audit_pepper() from public, anon, authenticated;
+
+-- Keyed hash (first 16 hex characters of SHA-256 over pepper and value) of a sensitive value.
+create or replace function public.sec_pii_hash(v text)
+returns text language sql stable security definer set search_path = public as $$
+  select left(encode(sha256(convert_to(coalesce(public.sec_audit_pepper(), '') || ':' || v, 'UTF8')), 'hex'), 16);
+$$;
+revoke all on function public.sec_pii_hash(text) from public, anon, authenticated;
+
+-- Masks sensitive keys (any depth): ID numbers, IBANs, registration and tax numbers keep their last 4 characters, dates of
+-- birth are fully hidden; each masked value gets a sibling "<key>_hash" keyed hash so a change remains visible.
 create or replace function public.sec_mask_pii(j jsonb)
-returns jsonb language plpgsql immutable set search_path = public as $$
-declare k text; v jsonb; result jsonb;
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare k text; v jsonb; raw text; result jsonb;
 begin
   if j is null then return null; end if;
   if jsonb_typeof(j) = 'array' then
@@ -25,20 +58,28 @@ begin
   if jsonb_typeof(j) <> 'object' then return j; end if;
   result := '{}'::jsonb;
   for k, v in select * from jsonb_each(j) loop
-    if k in ('id_number', 'iban', 'national_id', 'passport_number') and jsonb_typeof(v) = 'string' and length(v #>> '{}') > 4
-       and left(v #>> '{}', 4) <> '••••' then
-      result := result || jsonb_build_object(k, '••••' || right(v #>> '{}', 4));
+    raw := case when jsonb_typeof(v) = 'string' then v #>> '{}' end;
+    if k in ('id_number', 'iban', 'national_id', 'passport_number', 'registration_number', 'tax_number', 'date_of_birth')
+       and raw is not null and raw <> '' and left(raw, 4) <> '••••' then
+      result := result || jsonb_build_object(k,
+          case when k = 'date_of_birth' or length(raw) <= 4 then '••••' else '••••' || right(raw, 4) end,
+        k || '_hash', public.sec_pii_hash(upper(regexp_replace(raw, '\s', '', 'g'))));
+    elsif k like '%\_hash' and j ? left(k, length(k) - 5) then
+      -- A hash next to a value that is masked here is recomputed with it; next to an already masked value it is kept.
+      if left(coalesce(j ->> left(k, length(k) - 5), ''), 4) = '••••' then result := result || jsonb_build_object(k, v); end if;
     else
       result := result || jsonb_build_object(k, public.sec_mask_pii(v));
     end if;
   end loop;
   return result;
 end $$;
+revoke all on function public.sec_mask_pii(jsonb) from public, anon, authenticated;
 
 -- One-time redaction of existing audit copies (before the append-only guard exists).
 update public.audit_logs
   set old_value = public.sec_mask_pii(old_value), new_value = public.sec_mask_pii(new_value)
-  where (old_value::text ~ '"(id_number|iban|national_id|passport_number)"' or new_value::text ~ '"(id_number|iban|national_id|passport_number)"')
+  where (old_value::text ~ '"(id_number|iban|national_id|passport_number|registration_number|tax_number|date_of_birth)"'
+      or new_value::text ~ '"(id_number|iban|national_id|passport_number|registration_number|tax_number|date_of_birth)"')
     and (old_value is distinct from public.sec_mask_pii(old_value) or new_value is distinct from public.sec_mask_pii(new_value));
 
 -- F-08: actor, IP and user agent on every audit row; PII masked.
