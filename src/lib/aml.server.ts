@@ -94,7 +94,7 @@ export type ScreenResult = { result: "clear" | "potential_match"; screeningId: s
 export type ScreeningContext = { rules: AmlRules; entries: ListEntry[]; provider: ReturnType<typeof localListProvider> };
 export async function screeningContext(admin: Admin): Promise<ScreeningContext> {
   const [{ rules }, entries] = await Promise.all([loadRules(admin), loadListEntries(admin)]);
-  return { rules, entries, provider: localListProvider(entries, { threshold: rules.matchThreshold, holdThreshold: rules.holdThreshold, crossScriptReviewThreshold: rules.crossScriptReviewThreshold }) };
+  return { rules, entries, provider: localListProvider(entries, { threshold: rules.matchThreshold, holdThreshold: rules.holdThreshold, crossScriptReviewThreshold: rules.crossScriptReviewThreshold, cache: true }) };
 }
 
 export async function screenParty(admin: Admin, userId: string, trigger: Trigger, actorId: string | null, notify?: { notifyUsers: Function; staffUserIds: Function }, context?: ScreeningContext): Promise<ScreenResult> {

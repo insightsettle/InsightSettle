@@ -18,15 +18,31 @@ export function hasArabic(s: string): boolean {
 
 /** Normalised tokens in the name's own script. */
 export function nameTokens(raw: string): string[] {
-  let s = String(raw ?? "").normalize("NFKC");
-  s = s.replace(TASHKEEL, "").replace(/\u0640/g, "");
-  s = s.replace(/[أإآٱ]/g, "ا").replace(/[ىی]/g, "ي").replace(/ک/g, "ك").replace(/[ةۀە]/g, "ه").replace(/ؤ/g, "و").replace(/ئ/g, "ي").replace(/ء/g, "");
-  s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  s = s.replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/-/g, " ");
+  let s = String(raw ?? "");
+  if (/^[\x00-\x7f]*$/.test(s)) {
+    // Plain ASCII (most list names): the same result as the full path below, without the Unicode normalisation passes.
+    s = s.toLowerCase().replace(/[^a-z0-9\s]/g, " ");
+  } else {
+    s = s.normalize("NFKC");
+    s = s.replace(TASHKEEL, "").replace(/\u0640/g, "");
+    s = s.replace(/[أإآٱ]/g, "ا").replace(/[ىی]/g, "ي").replace(/ک/g, "ك").replace(/[ةۀە]/g, "ه").replace(/ؤ/g, "و").replace(/ئ/g, "ي").replace(/ء/g, "");
+    s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    s = s.replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/-/g, " ");
+  }
   const tokens = s.split(/\s+/).filter(Boolean);
   return tokens
-    .map((t) => (t.startsWith("ال") && t.length > 3 ? t.slice(2) : t))
+    .map((t) => (t.startsWith("ال") && t.length > 3 ? t.slice(2) : joinedLatinArticle(t)))
     .filter((t) => !["al", "el", "bin", "ibn", "bint", "abu", "bn", "بن", "ابن", "بنت", "ابو"].includes(t) || tokens.length <= 1);
+}
+
+/** Common Latin given names that start with "al"/"el" but carry no Arabic article; they are kept whole. */
+const AL_EL_NAMES = new Set(["albert", "alberto", "albrecht", "alexander", "alexandra", "alexandre", "alexis", "alfred", "alfredo", "alessandro",
+  "alessandra", "alison", "allison", "elizabeth", "eleanor", "elliot", "elliott", "ellen", "elena", "eliza", "elise", "elodie", "elmer"]);
+
+/** A joined Latin article ("Alotaibi", "Alrashid", "Elsayed") is dropped like the separate "Al-"/"El-": the rest needs at least 4 letters. */
+function joinedLatinArticle(t: string): string {
+  if (t.length < 6 || !/^(al|el)[a-z]+$/.test(t) || AL_EL_NAMES.has(t)) return t;
+  return t.slice(2);
 }
 
 export function normalizeName(raw: string): string {

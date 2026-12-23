@@ -9,7 +9,7 @@
  *  - localListProvider: lists stored in aml_list_entries, uploaded by staff as CSV (audited).
  *  - externalVendorStub: placeholder for a future commercial screening vendor adapter; NOT CONNECTED, never reports clear.
  */
-import { matchTokens, nameTokens, normalizeName, skeleton } from "./normalize";
+import { hasArabic, jaroWinkler, matchTokens, nameTokens, normalizeName, skeleton } from "./normalize";
 
 export const LIST_CATEGORIES = ["sanctions", "pep", "internal_watchlist", "high_risk_country"] as const;
 export type ListCategory = (typeof LIST_CATEGORIES)[number];
@@ -83,35 +83,129 @@ export function matchStrength(m: { score: number; entryCoverage: number; entryTo
   return null;
 }
 
-/** First consonant of each token's skeleton (the same across Arabic and Latin spellings), used to pre-filter entries. */
-function tokenKeys(tokens: string[]): string[] {
-  return tokens.map((t) => skeleton(t).charAt(0) || "*");
+/** A variant whose weakest listed token scores below this (before rounding to 0.800) can never give a match of any strength. */
+const PREFILTER_TOKEN_MINIMUM = 0.799;
+
+/** t: token; m/d: 32-bucket letter mask and buckets used (for the match bound); sk/sm/sd: the same for the consonant
+ * skeleton, computed on first use (most listed tokens never need it). */
+type IndexedToken = { t: string; ar: boolean; m: number; d: number; sk?: string; sm?: number; sd?: number };
+type Variant = { entry: ListEntry; name: string; tokens: string[]; tok: number[] };
+type ListIndex = { countryEntries: ListEntry[]; variants: Variant[]; tokens: IndexedToken[] };
+
+function letterMask(s: string): number {
+  let m = 0;
+  for (let i = 0; i < s.length; i++) m |= 1 << (s.charCodeAt(i) & 31);
+  return m;
+}
+function bits(x: number): number {
+  x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (Math.imul((x + (x >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24);
+}
+const toIndexed = (t: string): IndexedToken => {
+  const m = letterMask(t);
+  return { t, ar: hasArabic(t), m, d: bits(m) };
+};
+function withSkeleton(x: IndexedToken): Required<IndexedToken> {
+  if (x.sk === undefined) { x.sk = skeleton(x.t); x.sm = letterMask(x.sk); x.sd = bits(x.sm); }
+  return x as Required<IndexedToken>;
+}
+
+/**
+ * Upper bound of jaroWinkler(a, b) without running it: Jaro matches are at most the shared letters (counted per letter
+ * bucket, plus repeats), and the Winkler bonus uses the actual common prefix (at most 4). Never below the real value.
+ */
+function jwUpperBound(a: string, ma: number, da: number, b: string, mb: number, db: number): number {
+  const la = a.length, lb = b.length;
+  if (!la || !lb) return 0;
+  const common = bits(ma & mb);
+  const m = Math.min(la, lb, common + la - da, common + lb - db);
+  if (m <= 0) return 0;
+  const jaro = (m / la + m / lb + 1) / 3;
+  let p = 0;
+  while (p < 4 && p < la && p < lb && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  return jaro + p * 0.1 * (1 - jaro) + 1e-9;
+}
+
+/**
+ * True when tokenSimilarity(a, b) >= min (same formula, evaluated lazily). Used only to skip variants that cannot reach the
+ * coverage every strength needs; a variant that passes is scored in full by matchTokens.
+ */
+function similarAtLeast(a: IndexedToken, b: IndexedToken, min: number): boolean {
+  if (a.ar === b.ar) {
+    // max(direct, min(skeleton, direct + 0.05)) >= min needs direct >= min - 0.05.
+    if (jwUpperBound(a.t, a.m, a.d, b.t, b.m, b.d) < min - 0.05) return false;
+    const direct = jaroWinkler(a.t, b.t);
+    if (direct >= min) return true;
+    if (direct + 0.05 < min) return false;
+    const sa = withSkeleton(a).sk, sb = withSkeleton(b).sk;
+    return !!sa && !!sb && jaroWinkler(sa, sb) >= min;
+  }
+  withSkeleton(a); withSkeleton(b);
+  if (!a.sk || !b.sk) return false;
+  const len = Math.min(a.sk.length, b.sk.length);
+  const cap = len <= 2 ? 0.8 : len === 3 ? 0.9 : 0.95;
+  if (cap < min || jwUpperBound(a.sk, a.sm!, a.sd!, b.sk, b.sm!, b.sd!) < min) return false;
+  return jaroWinkler(a.sk, b.sk) >= min;
+}
+
+/** Linear build: each name and alias is tokenised once; distinct tokens are stored once with their skeleton. */
+function buildListIndex(entries: readonly ListEntry[]): ListIndex {
+  const countryEntries: ListEntry[] = [];
+  const variants: Variant[] = [];
+  const tokens: IndexedToken[] = [];
+  const tokenId = new Map<string, number>();
+  for (const e of entries) {
+    if (!e.active) continue;
+    if (e.category === "high_risk_country") { countryEntries.push(e); continue; }
+    for (const name of [e.name, ...(e.aliases ?? [])]) {
+      const ts = nameTokens(name);
+      if (!ts.length) continue;
+      const tok: number[] = [];
+      for (const t of ts) {
+        let id = tokenId.get(t);
+        if (id === undefined) { id = tokens.push(toIndexed(t)) - 1; tokenId.set(t, id); }
+        tok.push(id);
+      }
+      variants.push({ entry: e, name, tokens: ts, tok });
+    }
+  }
+  return { countryEntries, variants, tokens };
+}
+
+/** Fingerprint of the list content that screening uses (FNV-1a over every field), so a cached index follows every list change. */
+export function listFingerprint(entries: readonly ListEntry[]): string {
+  let h = 0x811c9dc5;
+  const add = (v: string) => { for (let i = 0; i < v.length; i++) { h ^= v.charCodeAt(i); h = Math.imul(h, 0x01000193); } h ^= 0x1f; h = Math.imul(h, 0x01000193); };
+  for (const e of entries) {
+    add(e.id); add(e.list_code); add(e.category); add(e.name); add((e.aliases ?? []).join("\u0001"));
+    add(e.country ?? ""); add(e.date_of_birth ?? ""); add(e.reference ?? ""); add(e.active ? "1" : "0");
+  }
+  return `${entries.length}:${(h >>> 0).toString(16)}`;
+}
+
+/** One cached index per list version (a job run, a money step and the next request reuse it until the list changes). */
+let cachedIndex: { key: string; index: ListIndex } | null = null;
+function listIndexFor(entries: readonly ListEntry[], cache: boolean): ListIndex {
+  if (!cache) return buildListIndex(entries);
+  const key = listFingerprint(entries);
+  if (cachedIndex?.key !== key) cachedIndex = { key, index: buildListIndex(entries) };
+  return cachedIndex.index;
 }
 
 /**
  * Matches subjects against stored lists. Name categories need a fuzzy score; country entries flag only.
- * Performance: the list is indexed once by token keys; only entries whose every token (all but one for 3+ tokens) has a
- * key present in the screened name are scored (a token without a similar first consonant cannot reach the 0.8 minimum).
+ *
+ * Pre-filter (exact, QA round 3): every strength needs entryCoverage >= 0.8, i.e. EVERY listed token must have a screened
+ * token with tokenSimilarity >= 0.8. For each screened token the provider checks the distinct listed tokens lazily (with a
+ * length bound before Jaro-Winkler) and scores in full only the variants whose every token passes. The result is the same
+ * as scoring every variant (brute force); there are no first-letter keys that could miss Gaddafi/Qaddafi or Jamal/Gamal.
+ * For each entry the variant with the strongest result is kept (strong over review, then the higher score).
  */
-export function localListProvider(entries: readonly ListEntry[], opts: { threshold?: number; holdThreshold?: number; crossScriptReviewThreshold?: number } = {}): ScreeningProvider {
+export function localListProvider(entries: readonly ListEntry[], opts: { threshold?: number; holdThreshold?: number; crossScriptReviewThreshold?: number; cache?: boolean } = {}): ScreeningProvider {
   const reviewThreshold = opts.threshold ?? DEFAULT_MATCH_THRESHOLD;
   const holdThreshold = opts.holdThreshold ?? DEFAULT_HOLD_THRESHOLD;
   const crossScriptReviewThreshold = opts.crossScriptReviewThreshold ?? DEFAULT_CROSS_SCRIPT_REVIEW_THRESHOLD;
-  const active = entries.filter((e) => e.active);
-  const countryEntries = active.filter((e) => e.category === "high_risk_country");
-  type Variant = { entry: ListEntry; name: string; tokens: string[]; keys: string[] };
-  const variants: Variant[] = [];
-  const byKey = new Map<string, number[]>();
-  for (const e of active) {
-    if (e.category === "high_risk_country") continue;
-    for (const name of [e.name, ...(e.aliases ?? [])]) {
-      const tokens = nameTokens(name);
-      const keys = tokenKeys(tokens);
-      if (!keys.length) continue;
-      const i = variants.push({ entry: e, name, tokens, keys }) - 1;
-      for (const k of new Set(keys)) byKey.set(k, [...(byKey.get(k) ?? []), i]);
-    }
-  }
+  const { countryEntries, variants, tokens } = listIndexFor(entries, opts.cache ?? false);
   return {
     id: "local_list",
     label: "Insight local lists",
@@ -119,6 +213,13 @@ export function localListProvider(entries: readonly ListEntry[], opts: { thresho
     async screen(subjects) {
       const matches: ScreeningMatch[] = [];
       let highRiskCountry = false;
+      // Per screened token: 1 = some listed token reaches the minimum, 0 = not, -1 = not computed yet.
+      const passCache = new Map<string, Int8Array>();
+      const passesFor = (t: string) => {
+        let a = passCache.get(t);
+        if (!a) { a = new Int8Array(tokens.length).fill(-1); passCache.set(t, a); }
+        return a;
+      };
       for (const s of subjects) {
         if (!normalizeName(s.name)) continue;
         const residence = country2(s.country), nationalityCode = country2(s.nationality);
@@ -132,32 +233,35 @@ export function localListProvider(entries: readonly ListEntry[], opts: { thresho
           }
         }
         const subjectTokens = nameTokens(s.name);
-        const subjectKeys = new Set(tokenKeys(subjectTokens));
-        const candidates = new Set<number>();
-        for (const k of subjectKeys) for (const i of byKey.get(k) ?? []) candidates.add(i);
-        for (const i of byKey.get("*") ?? []) candidates.add(i);
-        const bestByEntry = new Map<string, { m: ReturnType<typeof matchTokens>; name: string; entry: ListEntry }>();
-        for (const i of candidates) {
-          const v = variants[i]!;
-          const misses = v.keys.filter((k) => k !== "*" && !subjectKeys.has(k)).length;
-          if (misses > (v.keys.length >= 3 ? 1 : 0)) continue;
+        const screened = [...new Set(subjectTokens)].map((t) => ({ it: toIndexed(t), pass: passesFor(t) }));
+        const covered = (k: number) => {
+          for (const u of screened) {
+            let v = u.pass[k]!;
+            if (v === -1) { v = similarAtLeast(tokens[k]!, u.it, PREFILTER_TOKEN_MINIMUM) ? 1 : 0; u.pass[k] = v; }
+            if (v === 1) return true;
+          }
+          return false;
+        };
+        const person = s.kind !== "business";
+        const bestByEntry = new Map<string, ScreeningMatch>();
+        for (const v of variants) {
+          if (!v.tok.every(covered)) continue;
           const m = matchTokens(subjectTokens, v.tokens);
-          const prev = bestByEntry.get(v.entry.id);
-          if (!prev || m.score > prev.m.score) bestByEntry.set(v.entry.id, { m, name: v.name, entry: v.entry });
-        }
-        for (const { m, name, entry: e } of bestByEntry.values()) {
           if (m.score < 0.7) continue;
-          const person = s.kind !== "business";
+          const e = v.entry;
           const dob: Evidence = person && s.dateOfBirth && e.date_of_birth ? (s.dateOfBirth.slice(0, 10) === e.date_of_birth.slice(0, 10) ? "match" : "conflict") : "unknown";
           // The list entry's country is the listed person's nationality; only the customer's NATIONALITY CODE is compared.
           const ec = country2(e.country);
           const nationality: Evidence = person && ec && nationalityCode ? (nationalityCode === ec ? "match" : "conflict") : "unknown";
           const strength = matchStrength(m, { category: e.category, dob, nationality, holdThreshold, reviewThreshold, crossScriptReviewThreshold });
           if (!strength) continue;
-          matches.push({ entryId: e.id, listCode: e.list_code, category: e.category, subjectKind: s.kind, subjectName: s.name, entryName: e.name, matchedName: name,
+          const prev = bestByEntry.get(e.id);
+          if (prev && (prev.strength === "strong" && strength !== "strong" || (prev.strength === strength && prev.score >= m.score))) continue;
+          bestByEntry.set(e.id, { entryId: e.id, listCode: e.list_code, category: e.category, subjectKind: s.kind, subjectName: s.name, entryName: e.name, matchedName: v.name,
             score: m.score, basis: "name", reference: e.reference, strength, dob, nationality,
             severity: strength === "strong" ? "high" : e.category === "pep" ? "medium" : "low" });
         }
+        matches.push(...bestByEntry.values());
       }
       const strong = matches.filter((m) => m.strength === "strong");
       return {
