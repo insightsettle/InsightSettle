@@ -296,6 +296,109 @@ export type Database = {
         }
         Relationships: []
       }
+      cancellation_requests: {
+        Row: {
+          created_at: string
+          deal_id: string
+          decided_at: string | null
+          decided_by: string | null
+          decision_note: string | null
+          fee_policy: string | null
+          fee_refund_transaction_id: string | null
+          id: string
+          proposal_version: number
+          proposed_at: string | null
+          proposed_by: string | null
+          proposed_insight_fault: boolean
+          proposed_note: string | null
+          reason: string
+          refund_transaction_id: string | null
+          requested_by: string
+          requester_side: string
+          status: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          deal_id: string
+          decided_at?: string | null
+          decided_by?: string | null
+          decision_note?: string | null
+          fee_policy?: string | null
+          fee_refund_transaction_id?: string | null
+          id?: string
+          proposal_version?: number
+          proposed_at?: string | null
+          proposed_by?: string | null
+          proposed_insight_fault?: boolean
+          proposed_note?: string | null
+          reason: string
+          refund_transaction_id?: string | null
+          requested_by: string
+          requester_side: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          deal_id?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          decision_note?: string | null
+          fee_policy?: string | null
+          fee_refund_transaction_id?: string | null
+          id?: string
+          proposal_version?: number
+          proposed_at?: string | null
+          proposed_by?: string | null
+          proposed_insight_fault?: boolean
+          proposed_note?: string | null
+          reason?: string
+          refund_transaction_id?: string | null
+          requested_by?: string
+          requester_side?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "cancellation_requests_deal_id_fkey"
+            columns: ["deal_id"]
+            isOneToOne: false
+            referencedRelation: "deals"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cancellation_requests_fee_refund_transaction_id_fkey"
+            columns: ["fee_refund_transaction_id"]
+            isOneToOne: false
+            referencedRelation: "deal_transactions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cancellation_requests_fee_refund_transaction_id_fkey"
+            columns: ["fee_refund_transaction_id"]
+            isOneToOne: false
+            referencedRelation: "finance_transactions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cancellation_requests_refund_transaction_id_fkey"
+            columns: ["refund_transaction_id"]
+            isOneToOne: false
+            referencedRelation: "deal_transactions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cancellation_requests_refund_transaction_id_fkey"
+            columns: ["refund_transaction_id"]
+            isOneToOne: false
+            referencedRelation: "finance_transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       deal_attachments: {
         Row: {
           category: string
@@ -2353,6 +2456,7 @@ export type Database = {
       }
       tax_invoices: {
         Row: {
+          credit_note_of: string | null
           currency: string
           deal_id: string
           fee: number
@@ -2367,6 +2471,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          credit_note_of?: string | null
           currency?: string
           deal_id: string
           fee: number
@@ -2380,6 +2485,7 @@ export type Database = {
           vat_rate: number
         }
         Update: {
+          credit_note_of?: string | null
           currency?: string
           deal_id?: string
           fee?: number
@@ -2393,6 +2499,13 @@ export type Database = {
           vat_rate?: number
         }
         Relationships: [
+          {
+            foreignKeyName: "tax_invoices_credit_note_of_fkey"
+            columns: ["credit_note_of"]
+            isOneToOne: false
+            referencedRelation: "tax_invoices"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "tax_invoices_deal_id_fkey"
             columns: ["deal_id"]
@@ -2574,6 +2687,25 @@ export type Database = {
         Args: { _decliner?: string; _lot: string }
         Returns: Json
       }
+      apply_cancellation_refund: {
+        Args: {
+          _actor: string
+          _decision_note: string
+          _fee: number
+          _fee_currency: string
+          _fee_key: string
+          _fee_policy: string
+          _fee_total: number
+          _funding: string
+          _note: string
+          _proposal_version: number
+          _refund_amount: number
+          _refund_currency: string
+          _refund_key: string
+          _request: string
+        }
+        Returns: Json
+      }
       auction_can_read_lot: { Args: { lid: string }; Returns: boolean }
       auction_is_organiser: { Args: { aid: string }; Returns: boolean }
       auction_is_verified_business: { Args: { uid: string }; Returns: boolean }
@@ -2706,6 +2838,15 @@ export type Database = {
           email: string
           id: string
         }[]
+      }
+      staff_set_level: {
+        Args: {
+          _actor: string
+          _level: string
+          _reason: string
+          _target: string
+        }
+        Returns: string
       }
       staff_update_support_request: {
         Args: {
