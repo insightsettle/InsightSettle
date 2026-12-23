@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   autoShowDecision,
   canUseStorage,
+  isPaymentReturn,
+  MAX_UNANSWERED_SHOWS,
   detectDevice,
   dismiss,
   emptyState,
@@ -177,7 +179,7 @@ describe("per-user state in localStorage", () => {
 describe("show/hide decision", () => {
   const now = Date.UTC(2026, 11, 23, 12);
   const iphone = detectDevice({ userAgent: UA.iphoneSafari });
-  const base: AutoShowInput = { device: iphone, standalone: false, userId: "user-a", isStaff: false, storageAvailable: true, pathname: "/dashboard", welcomePending: false, state: null, now };
+  const base: AutoShowInput = { device: iphone, standalone: false, userId: "user-a", isStaff: false, storageAvailable: true, pathname: "/dashboard", search: "", welcomePending: false, state: null, now };
   const decide = (overrides: Partial<AutoShowInput>) => autoShowDecision({ ...base, ...overrides });
 
   it("first sign-in on this phone (nothing stored) → show", () => {
@@ -219,8 +221,31 @@ describe("show/hide decision", () => {
     expect(decide({ state, now: now + 400 * 86_400_000 }).reason).toBe("snooze-limit");
   });
 
-  it("shown but never answered (page closed) → shown again next time", () => {
+  it("shown but never answered (page closed) → shown again next time, at most 5 unanswered shows", () => {
     expect(decide({ state: markShown(null, now) })).toEqual({ show: true, reason: "show-unanswered" });
+    let state: InstallPromptState | null = null;
+    for (let i = 0; i < MAX_UNANSWERED_SHOWS - 1; i++) state = markShown(state, now + i);
+    expect(decide({ state })).toEqual({ show: true, reason: "show-unanswered" });
+    state = markShown(state, now + 10);
+    expect(state.shownCount).toBe(5);
+    expect(decide({ state, now: now + 400 * 86_400_000 })).toEqual({ show: false, reason: "unanswered-limit" });
+  });
+
+  it("answered shows (snoozes) do not count toward the unanswered cap", () => {
+    // 4 shows: 2 answered with «لاحقاً», 2 unanswered → 2 unanswered, still shown once the snooze ends.
+    let state = markShown(markShown(null, now), now);
+    state = snooze(state, now);
+    state = snooze(markShown(state, now), now);
+    state = markShown(markShown(state, now), now);
+    expect(decide({ state, now: now + 8 * 86_400_000 })).toEqual({ show: true, reason: "show-after-snooze" });
+  });
+
+  it("not over a landing from a payment redirect (?payment=…)", () => {
+    expect(decide({ search: "?payment=unverified" })).toEqual({ show: false, reason: "payment-return" });
+    expect(decide({ search: "?payment" }).reason).toBe("payment-return");
+    expect(decide({ search: "?lang=ar" }).show).toBe(true);
+    expect(isPaymentReturn("payment=unverified")).toBe(true);
+    expect(isPaymentReturn("")).toBe(false);
   });
 
   it("the account-menu entry: phones and tablets only, hidden once installed", () => {

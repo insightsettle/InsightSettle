@@ -10,7 +10,8 @@ export const Route = createFileRoute("/api/public/payment-return")({
     handlers: {
       GET: async ({ request }) => {
         const id = new URL(request.url).searchParams.get("id") ?? "";
-        let target = "/dashboard";
+        // Unverified return: Home with a marker so the "install the app" popup does not open over it.
+        let target = "/dashboard?payment=unverified";
         try {
           const { handleMoyasarPayment } = await import("@/lib/finance/moyasar.server");
           const r = await handleMoyasarPayment(id, "callback");

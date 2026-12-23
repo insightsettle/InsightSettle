@@ -399,10 +399,13 @@ export function InstallAppPrompt({
   userId,
   isStaff,
   pathname,
+  search = "",
 }: {
   userId: string | null | undefined;
   isStaff: boolean;
   pathname: string;
+  /** Query string of the current page; a payment-return marker keeps the popup closed. */
+  search?: string;
 }) {
   const { locale, direction, text } = useLocale();
   const [device, setDevice] = useState<DeviceInfo | null>(null);
@@ -425,6 +428,7 @@ export function InstallAppPrompt({
       isStaff,
       storageAvailable: canUseStorage(),
       pathname,
+      search,
       welcomePending: !welcomeSeen(),
       state: readState(userId),
       now: Date.now(),
@@ -438,7 +442,7 @@ export function InstallAppPrompt({
       setOpen(true);
     }, AUTO_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [device, open, userId, isStaff, pathname]);
+  }, [device, open, userId, isStaff, pathname, search]);
 
   // The account-menu entry.
   useEffect(() => {

@@ -144,6 +144,21 @@ export function routeBlocksPrompt(pathname: string) {
   );
 }
 
+/**
+ * Query marker set by redirects that land on the home page after a payment step
+ * (`/api/public/payment-return` sends an unverified card payment to `/dashboard?payment=unverified`).
+ * The popup never opens over such a landing.
+ */
+export const PAYMENT_RETURN_PARAM = "payment";
+
+export function isPaymentReturn(search: string) {
+  try {
+    return new URLSearchParams(search).has(PAYMENT_RETURN_PARAM);
+  } catch {
+    return false;
+  }
+}
+
 export function routeAllowsAutoPrompt(pathname: string) {
   return !routeBlocksPrompt(pathname) && AUTO_PROMPT_ROUTES.includes(pathname);
 }
@@ -152,6 +167,8 @@ export function routeAllowsAutoPrompt(pathname: string) {
 
 export const SNOOZE_DAYS = 7;
 export const MAX_SNOOZES = 3;
+/** Shows that got no answer (page closed with the popup open); after this many it stops opening by itself. */
+export const MAX_UNANSWERED_SHOWS = 5;
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const STORAGE_PREFIX = "insight.install-app.v1.";
 
@@ -276,6 +293,8 @@ export type AutoShowInput = {
   /** localStorage works (see canUseStorage). */
   storageAvailable: boolean;
   pathname: string;
+  /** location.search of the current page (e.g. "?payment=unverified"). */
+  search: string;
   /** The first-sign-in welcome story is still due (the home page is about to open it). */
   welcomePending: boolean;
   state: InstallPromptState | null;
@@ -292,18 +311,21 @@ export type AutoShowReason =
   | "staff"
   | "route"
   | "welcome-pending"
+  | "payment-return"
   | "no-storage"
   | "dismissed"
   | "snoozed"
-  | "snooze-limit";
+  | "snooze-limit"
+  | "unanswered-limit";
 
 /**
  * Opens by itself only when ALL hold: phone/tablet, not installed, signed-in customer, on the home page (not console,
  * checkout/payment, KYC upload, MFA or the welcome story), and this user's state on this device allows it:
  *  - nothing stored yet → first sign-in/registration on this device → show;
- *  - shown before but never answered (page closed) → show again;
+ *  - shown before but never answered (page closed) → show again, until 5 shows went unanswered;
+ *  - landing from a payment redirect (?payment=…) → not on that landing;
  *  - «لاحقاً» → wait 7 days; after the third «لاحقاً» it never opens by itself again;
- *  - «تم» / Don't show again or installed → never again;
+ *  - «لا تظهرها مجدداً» / Don't show again or installed → never again;
  *  - storage blocked (private mode) → never by itself, since a dismissal could not be remembered.
  * The account-menu entry opens the instructions on demand regardless of this state.
  */
@@ -315,6 +337,7 @@ export function autoShowDecision(input: AutoShowInput): { show: boolean; reason:
     isStaff,
     storageAvailable,
     pathname,
+    search,
     welcomePending,
     state,
     now,
@@ -324,11 +347,15 @@ export function autoShowDecision(input: AutoShowInput): { show: boolean; reason:
   if (!userId) return { show: false, reason: "signed-out" };
   if (isStaff) return { show: false, reason: "staff" };
   if (!routeAllowsAutoPrompt(pathname)) return { show: false, reason: "route" };
+  if (isPaymentReturn(search)) return { show: false, reason: "payment-return" };
   if (welcomePending) return { show: false, reason: "welcome-pending" };
   if (!storageAvailable) return { show: false, reason: "no-storage" };
   if (!state) return { show: true, reason: "show-first-time" };
   if (state.dismissed) return { show: false, reason: "dismissed" };
   if (state.snoozeCount >= MAX_SNOOZES) return { show: false, reason: "snooze-limit" };
+  // Every answered show ends in a snooze or a dismissal, so shows minus snoozes = shows with no answer.
+  if (state.shownCount - state.snoozeCount >= MAX_UNANSWERED_SHOWS)
+    return { show: false, reason: "unanswered-limit" };
   if (state.snoozedUntil != null && state.snoozedUntil > now)
     return { show: false, reason: "snoozed" };
   if (state.snoozeCount > 0) return { show: true, reason: "show-after-snooze" };
