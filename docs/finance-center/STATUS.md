@@ -298,3 +298,33 @@ Generated with `drizzle-kit generate --custom` after the `0037_0049_apply_pendin
 - Registration with the Financial Intelligence Unit (by the licensed party / compliance officer) and the filing procedure.
 - External penetration test; durable edge rate limiting; enforcing the full CSP after reviewing report-only violations.
 - Beneficial-owner fields do not exist in onboarding yet (the authorised person is screened).
+
+### QA round 1 fixes (23 Dec 2026, same branch)
+| Finding | Fix |
+|---|---|
+| C1 two-step only in server functions | Migration `0041_0053_staff_aal2_rls.sql`: one RESTRICTIVE policy `staff_requires_aal2` on every RLS table in `public` and on `storage.objects`: a staff session (admin/super_admin/staff) needs `aal = aal2` in its JWT. Customers, anon and service role unchanged. Checked on real PostgreSQL with the hosted policies: an aal1 admin can no longer read AML/KYC rows, change a verified IBAN, edit fee rules or approve documents; aal2 can; customers keep their access. New tables must call `apply_staff_aal2_policy('public.<table>')`. Console identity review now runs on the server (`src/lib/kyc-review.functions.ts`). |
+| H1 held organiser aborted auto-release | `aml_deal_on_hold` (buyer, seller, any split beneficiary) is used by the money guard and patched into `run_auto_release` (case-insensitive match, also works on a later rewrite of the function; re-run the block after any migration that replaces it). `heldDealIds` counts split beneficiaries; each simulated confirmation runs in its own try/catch. |
+| H2 AML rows in Staff history | AML tables write minimal audit rows (ids, action, actor). `listAuditLog` hides AML tables and `AML_*` actions from staff without AML access (support level). |
+| H3 false positives | A money hold needs a STRONG match: score ≥ 0.95 (`holdThreshold`), every listed token ≥ 0.9, no contradicting date of birth or nationality, and a corroborating identifier (same DOB or nationality) or a full same-script name of 3+ tokens; or the same DOB with score ≥ 0.85. Weaker matches (≥ 0.88) create a `screening_review` alert without a hold. PEP matches never hold (enhanced due diligence instead). Cross-script token scores are capped by skeleton length (≤ 2 consonants: 0.8; 3: 0.9; else 0.95). Calibration test with QA's 40 fictional entries and 1,400 fictional customers: 0 holds when DOBs differ; 1 hold (0.07%) and 166 review alerts (11.9%) when no DOB exists anywhere; every same-name + same-DOB case holds, including one Arabic spelling. |
+| M1/M2 re-raised decisions | Decided matches (discounted or confirmed) are keyed by list code + normalised listed name + screened name, so a list replace or a lifted hold is not undone; only a new or different match holds again. |
+| M3/M4 step-up gaps, card payments while held | `approveMilestone` and `getCheckoutSession` check two-step (extra protection / amount setting); the checkout also calls `amlMoneyGate` before any payment is created (`mode: "paused"`). Extra-protection copy now says exactly what is enforced. |
+| M5 lockout | A staff member may request a reset of their OWN factor from the two-step screen ("I lost my authenticator", allowed at aal1); an admin who is neither proposer nor target approves, so two admins are enough. Customer resets: support-capable staff propose, an admin approves. After an approved reset the target's sessions are revoked (`revoke_user_sessions`; already issued access tokens expire within the JWT lifetime). |
+| M6 support saw match details | Staff without AML access get "Verification is paused for review by the compliance team". |
+| M7 list upload | One database function per change (`aml_list_stage`): append applies at once; replace and deactivate are proposals applied atomically by a second admin (`aml_list_decide`). The service role can no longer write list tables directly. |
+| M8 refunds on confirmed matches | Refunds are refused while a CONFIRMED match is on hold (pending the compliance officer); allowed for potential matches and after an approved lift-hold. |
+| LOW | Subject of a case cannot propose/approve on it; the service role has no direct UPDATE/INSERT on `aml_cases` (changes only through definer functions: create, assign, status, propose, decide), so the decision flag cannot be used from a plain session; relationship end = no open deal and the last activity (closure or last change); `mfa_reset_requests` retained; fail-open only when `aml_installed()` (to_regclass) says the tables are absent; MfaGate retries a failed lookup (customers are never blocked by it); Arabic copy fixed (قضية/القضايا, step-up wording, ی/ک normalised); 0050 adds the kind constraint NOT VALID if unknown kinds exist; web CI also runs on pull requests. No internal CSP report endpoint exists, so report-only CSP has no report URI. |
+
+### Break-glass for staff two-step (only if every admin is locked out)
+1. In Lovable Cloud → Project Settings → Secrets set `STAFF_MFA_REQUIRED=off` (server functions stop requiring aal2; every use is logged as `BREAK-GLASS`).
+2. If someone must use the console's direct database reads, in the database SQL editor run `UPDATE platform_settings SET staff_mfa_break_glass_until = now() + interval '1 hour' WHERE id;` (database policies accept aal1 staff until then; it expires by itself).
+3. Enrol or reset the factors (Console → Security), then remove the secret and run `UPDATE platform_settings SET staff_mfa_break_glass_until = NULL WHERE id;`.
+4. Record who did it and why in the incident log.
+
+### Retention notes
+- Relationship end: any open deal = active. Otherwise the latest of profile change, last deal change and last AML case change (account closure or last activity).
+- Deleting a user from the database dashboard cascades to `profiles` and is refused while records are retained; close the account instead.
+- No application code deletes audit rows. (PR #4 adds an append-only audit trigger with a `insight.retention_purge` session flag; any future purge job must set it inside a server-only function.)
+
+### Before merging
+- Enable TOTP MFA in Lovable Cloud → Auth (factor enrolment and verification) before merging; otherwise staff cannot enrol and the console stays on the enrolment screen.
+- PR #4 uses journal entries 38–41 too and rewrites `run_auto_release`; after it merges, these four migrations are regenerated as journal 42+ (they are self-contained) and the auto-release patch in 0051 re-applies to the new function.
