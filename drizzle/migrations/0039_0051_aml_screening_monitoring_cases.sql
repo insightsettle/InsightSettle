@@ -23,11 +23,19 @@ CREATE TABLE IF NOT EXISTS public.aml_list_uploads (
   list_code text NOT NULL CHECK (list_code ~ '^[a-z0-9_]{2,40}$'),
   file_name text NOT NULL CHECK (length(file_name) <= 200),
   sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
-  row_count integer NOT NULL CHECK (row_count BETWEEN 1 AND 5000),
+  row_count integer NOT NULL CHECK (row_count BETWEEN 0 AND 5000),
   replaced_count integer NOT NULL DEFAULT 0,
   uploaded_by uuid NOT NULL,
   reason text NOT NULL CHECK (length(trim(reason)) >= 3 AND length(reason) <= 1000),
-  created_at timestamptz NOT NULL DEFAULT now()
+  -- append: applied at once (audited); replace / deactivate: proposed, applied only when a second admin approves.
+  mode text NOT NULL DEFAULT 'append' CHECK (mode IN ('append', 'replace', 'deactivate')),
+  status text NOT NULL DEFAULT 'applied' CHECK (status IN ('applied', 'proposed', 'rejected')),
+  decided_by uuid,
+  decided_at timestamptz,
+  decision_note text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT aml_list_maker_checker CHECK (decided_by IS NULL OR decided_by <> uploaded_by),
+  CONSTRAINT aml_list_mode_status CHECK (mode <> 'append' OR status = 'applied')
 );
 CREATE TABLE IF NOT EXISTS public.aml_list_entries (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -98,7 +106,7 @@ CREATE INDEX IF NOT EXISTS aml_screenings_subject ON public.aml_screenings(subje
 
 CREATE TABLE IF NOT EXISTS public.aml_alerts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  rule_code text NOT NULL CHECK (rule_code IN ('large_deal', 'velocity', 'structuring', 'repeat_counterparties', 'high_risk_cross_border', 'new_account_high_amount', 'failed_payments', 'quick_refund_after_funding', 'payout_name_mismatch')),
+  rule_code text NOT NULL CHECK (rule_code IN ('large_deal', 'velocity', 'structuring', 'repeat_counterparties', 'high_risk_cross_border', 'new_account_high_amount', 'failed_payments', 'quick_refund_after_funding', 'payout_name_mismatch', 'screening_review')),
   subject_user_id uuid NOT NULL,
   deal_id uuid,
   severity text NOT NULL CHECK (severity IN ('low', 'medium', 'high')),
@@ -149,6 +157,20 @@ CREATE TABLE IF NOT EXISTS public.party_risk_ratings (
 );
 CREATE INDEX IF NOT EXISTS party_risk_ratings_due ON public.party_risk_ratings(next_rescreen_at);
 
+-- Minimal audit rows for AML tables: identifiers, action and actor only. No names, matches, notes or reasons are copied
+-- into audit_logs (every staff level can read the staff history; AML content stays in the RLS-protected AML tables).
+CREATE OR REPLACE FUNCTION public.write_aml_audit_log() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE r jsonb := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END; ids jsonb;
+BEGIN
+  ids := jsonb_strip_nulls(jsonb_build_object('id', r->'id', 'case_id', r->'case_id', 'subject_user_id', r->'subject_user_id',
+    'user_id', r->'user_id', 'upload_id', r->'upload_id'));
+  INSERT INTO public.audit_logs(user_id, action, entity, entity_id, old_value, new_value)
+  VALUES (auth.uid(), TG_OP, TG_TABLE_NAME, coalesce(r->>'id', r->>'user_id', ''), CASE WHEN TG_OP <> 'INSERT' THEN ids END, CASE WHEN TG_OP <> 'DELETE' THEN ids END);
+  RETURN COALESCE(NEW, OLD);
+END $$;
+REVOKE EXECUTE ON FUNCTION public.write_aml_audit_log() FROM PUBLIC, anon, authenticated;
+
 -- ── Access: RLS on, staff read by role, no party access, writes by the service role only ─────────────────────────────
 DO $$
 DECLARE t text;
@@ -160,13 +182,17 @@ BEGIN
     EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', t || '_staff_read', t);
     EXECUTE format('CREATE POLICY %I ON public.%I FOR SELECT TO authenticated USING (public.aml_staff_reader(auth.uid()))', t || '_staff_read', t);
     EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.%I', 'audit_' || t, t);
-    EXECUTE format('CREATE TRIGGER %I AFTER INSERT OR UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.write_audit_log()', 'audit_' || t, t);
+    EXECUTE format('CREATE TRIGGER %I AFTER INSERT OR UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.write_aml_audit_log()', 'audit_' || t, t);
   END LOOP;
 END $$;
-REVOKE ALL ON public.aml_list_uploads, public.aml_case_notes, public.aml_case_files FROM service_role;
-GRANT SELECT, INSERT ON public.aml_list_uploads, public.aml_case_notes, public.aml_case_files TO service_role;  -- append-only
-REVOKE ALL ON public.aml_list_entries, public.aml_cases, public.aml_screenings, public.aml_alerts, public.party_risk_ratings FROM service_role;
-GRANT SELECT, INSERT, UPDATE ON public.aml_list_entries, public.aml_cases, public.aml_screenings, public.aml_alerts, public.party_risk_ratings TO service_role;  -- no DELETE
+REVOKE ALL ON public.aml_case_notes, public.aml_case_files FROM service_role;
+GRANT SELECT, INSERT ON public.aml_case_notes, public.aml_case_files TO service_role;  -- append-only
+REVOKE ALL ON public.aml_screenings, public.aml_alerts, public.party_risk_ratings FROM service_role;
+GRANT SELECT, INSERT, UPDATE ON public.aml_screenings, public.aml_alerts, public.party_risk_ratings TO service_role;  -- no DELETE
+-- Cases and lists change only through the SECURITY DEFINER functions below (the server cannot UPDATE them directly, so the
+-- transaction flag that lets those functions pass the case guard cannot be used from a plain service-role session).
+REVOKE ALL ON public.aml_cases, public.aml_list_entries, public.aml_list_uploads FROM service_role;
+GRANT SELECT ON public.aml_cases, public.aml_list_entries, public.aml_list_uploads TO service_role;
 
 -- ── Case guard: closing, decisions and lifting a money hold happen only inside aml_case_decide (four-eyes) ───────────
 CREATE OR REPLACE FUNCTION public.aml_cases_guard() RETURNS trigger
@@ -234,6 +260,7 @@ BEGIN
   IF length(trim(coalesce(_reason, ''))) < 10 THEN RAISE EXCEPTION 'A reason of at least 10 characters is required'; END IF;
   SELECT * INTO c FROM public.aml_cases WHERE id = _case FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'AML case not found'; END IF;
+  IF c.subject_user_id = _actor THEN RAISE EXCEPTION 'You cannot decide a case about yourself'; END IF;
   IF c.proposed_decision IS NOT NULL THEN RAISE EXCEPTION 'A decision is already proposed on this case'; END IF;
   IF NOT public.aml_decision_allowed(c, _decision) THEN RAISE EXCEPTION 'This decision is not available for the case in its current state'; END IF;
   PERFORM set_config('insight.aml_decision', 'on', true);
@@ -259,6 +286,7 @@ BEGIN
   IF length(trim(coalesce(_note, ''))) < 3 THEN RAISE EXCEPTION 'A note is required'; END IF;
   SELECT * INTO c FROM public.aml_cases WHERE id = _case FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'AML case not found'; END IF;
+  IF c.subject_user_id = _actor THEN RAISE EXCEPTION 'You cannot decide a case about yourself'; END IF;
   IF c.proposed_decision IS NULL THEN RAISE EXCEPTION 'No decision is proposed on this case'; END IF;
   IF c.proposal_version IS DISTINCT FROM _version THEN RAISE EXCEPTION 'The proposal changed since it was reviewed. Review it again'; END IF;
   d := c.proposed_decision;
@@ -299,11 +327,37 @@ $$;
 REVOKE ALL ON FUNCTION public.aml_party_on_hold(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.aml_party_on_hold(uuid) TO service_role;
 
+-- A confirmed match still on hold also freezes refunds (pending the compliance officer); potential matches do not.
+CREATE OR REPLACE FUNCTION public.aml_party_frozen(_user uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT _user IS NOT NULL AND EXISTS (SELECT 1 FROM public.aml_cases WHERE subject_user_id = _user AND holds_money AND decision = 'confirmed_match')
+$$;
+REVOKE ALL ON FUNCTION public.aml_party_frozen(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_party_frozen(uuid) TO service_role;
+
+-- Buyer, seller or any payout-split beneficiary (auction owner and organiser legs) on hold.
+CREATE OR REPLACE FUNCTION public.aml_deal_on_hold(_deal uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT EXISTS (SELECT 1 FROM public.deals d WHERE d.id = _deal AND (public.aml_party_on_hold(d.buyer_id) OR public.aml_party_on_hold(d.seller_id)))
+      OR EXISTS (SELECT 1 FROM public.deal_payout_splits s WHERE s.deal_id = _deal AND public.aml_party_on_hold(s.beneficiary_id))
+$$;
+REVOKE ALL ON FUNCTION public.aml_deal_on_hold(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_deal_on_hold(uuid) TO service_role;
+
 CREATE OR REPLACE FUNCTION public.guard_money_during_aml_hold() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE d record; beneficiary uuid;
 BEGIN
-  IF NEW.kind NOT IN ('funding', 'release') OR NEW.status NOT IN ('pending', 'processing', 'succeeded') THEN RETURN NEW; END IF;
+  IF NEW.status NOT IN ('pending', 'processing', 'succeeded') THEN RETURN NEW; END IF;
+  IF NEW.kind = 'refund' THEN
+    IF TG_OP = 'UPDATE' THEN RETURN NEW; END IF;
+    SELECT buyer_id, seller_id INTO d FROM public.deals WHERE id = NEW.deal_id;
+    IF public.aml_party_frozen(d.buyer_id) OR public.aml_party_frozen(d.seller_id) THEN
+      RAISE EXCEPTION 'Refund frozen: a confirmed compliance match is waiting for the compliance officer';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.kind NOT IN ('funding', 'release') THEN RETURN NEW; END IF;
   -- Release confirmations: only the change to succeeded is checked (a payout cannot complete while on hold).
   IF TG_OP = 'UPDATE' AND (NEW.kind <> 'release' OR NEW.status <> 'succeeded' OR OLD.status = 'succeeded') THEN RETURN NEW; END IF;
   SELECT buyer_id, seller_id INTO d FROM public.deals WHERE id = NEW.deal_id;
@@ -318,16 +372,130 @@ DROP TRIGGER IF EXISTS guard_money_during_aml_hold ON public.deal_transactions;
 CREATE TRIGGER guard_money_during_aml_hold BEFORE INSERT OR UPDATE OF status ON public.deal_transactions
   FOR EACH ROW EXECUTE FUNCTION public.guard_money_during_aml_hold();
 
--- Auto-release skips deals with a party on hold (same technique as 0006/0048: patch the live definition, refuse if unexpected).
+-- Auto-release skips deals with a held buyer, seller or split beneficiary, so one held party never aborts the whole job
+-- (0006/0048 technique: patch the live definition). Matches the deadline condition in any letter case/spacing, so it also
+-- applies to a later rewrite of run_auto_release; re-run this block after any migration that replaces the function.
 DO $$
-DECLARE def text; needle text := 'AND auto_release_at IS NOT NULL AND auto_release_at <= now()';
+DECLARE def text; patched text;
 BEGIN
   SELECT pg_get_functiondef(oid) INTO def FROM pg_proc WHERE oid = 'public.run_auto_release()'::regprocedure;
-  IF position('aml_party_on_hold' in def) > 0 THEN RETURN; END IF;
-  IF position(needle in def) = 0 THEN RAISE EXCEPTION 'Unexpected auto-release function; refusing to alter it'; END IF;
-  def := replace(def, needle, needle || E'\n           AND NOT public.aml_party_on_hold(deals.buyer_id) AND NOT public.aml_party_on_hold(deals.seller_id)');
-  EXECUTE def;
+  IF position('aml_deal_on_hold' in def) > 0 THEN RETURN; END IF;
+  patched := regexp_replace(def, '(auto_release_at\s*<=\s*now\(\))', '\1 AND NOT public.aml_deal_on_hold(deals.id)', 'i');
+  IF patched = def THEN RAISE EXCEPTION 'Unexpected auto-release function; refusing to alter it'; END IF;
+  EXECUTE patched;
 END $$;
+
+-- ── Case changes outside decisions (server calls these; the service role has no direct UPDATE on aml_cases) ─────────
+CREATE OR REPLACE FUNCTION public.aml_case_staff_check(_actor uuid) RETURNS void
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NOT public.aml_staff_reader(_actor) OR (public.has_role(_actor, 'compliance') AND NOT (public.has_role(_actor, 'admin') OR public.has_role(_actor, 'super_admin'))) THEN
+    RAISE EXCEPTION 'Your team level cannot work on AML cases';
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.aml_case_create(_actor uuid, _subject uuid, _origin text, _title text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE cid uuid;
+BEGIN
+  PERFORM public.aml_case_staff_check(_actor);
+  IF _origin NOT IN ('alert', 'manual') THEN RAISE EXCEPTION 'Screening cases are opened by screening'; END IF;
+  INSERT INTO public.aml_cases(subject_user_id, origin, title, opened_by) VALUES (_subject, _origin, left(_title, 300), _actor) RETURNING id INTO cid;
+  RETURN cid;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.aml_case_assign(_actor uuid, _case uuid, _assignee uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  PERFORM public.aml_case_staff_check(_actor);
+  IF _assignee IS NOT NULL AND NOT public.aml_staff_reader(_assignee) THEN RAISE EXCEPTION 'Assign the case to a staff member with AML access'; END IF;
+  UPDATE public.aml_cases SET assignee_id = _assignee, updated_at = now() WHERE id = _case AND status <> 'closed';
+  IF NOT FOUND THEN RAISE EXCEPTION 'AML case not found or closed'; END IF;
+  INSERT INTO public.aml_case_notes(case_id, author_id, kind, body) VALUES (_case, _actor, 'assignment', CASE WHEN _assignee IS NULL THEN 'Unassigned' ELSE 'Assigned to ' || _assignee::text END);
+END $$;
+
+CREATE OR REPLACE FUNCTION public.aml_case_set_status(_actor uuid, _case uuid, _status text, _reason text)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE old_status text;
+BEGIN
+  PERFORM public.aml_case_staff_check(_actor);
+  IF _status NOT IN ('open', 'under_review', 'escalated') THEN RAISE EXCEPTION 'Closing a case needs a four-eyes decision'; END IF;
+  IF length(trim(coalesce(_reason, ''))) < 3 THEN RAISE EXCEPTION 'A reason is required'; END IF;
+  SELECT status INTO old_status FROM public.aml_cases WHERE id = _case FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'AML case not found'; END IF;
+  IF old_status = 'closed' THEN RAISE EXCEPTION 'A closed AML case cannot be reopened; open a new case'; END IF;
+  UPDATE public.aml_cases SET status = _status, updated_at = now() WHERE id = _case;
+  INSERT INTO public.aml_case_notes(case_id, author_id, kind, body) VALUES (_case, _actor, 'status_change', old_status || ' -> ' || _status || ': ' || left(_reason, 3000));
+END $$;
+
+CREATE OR REPLACE FUNCTION public.aml_case_touch(_case uuid) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$ UPDATE public.aml_cases SET updated_at = now() WHERE id = _case $$;
+
+REVOKE ALL ON FUNCTION public.aml_case_staff_check(uuid), public.aml_case_create(uuid, uuid, text, text), public.aml_case_assign(uuid, uuid, uuid),
+  public.aml_case_set_status(uuid, uuid, text, text), public.aml_case_touch(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_case_create(uuid, uuid, text, text), public.aml_case_assign(uuid, uuid, uuid),
+  public.aml_case_set_status(uuid, uuid, text, text), public.aml_case_touch(uuid) TO service_role;
+
+-- ── Lists: one atomic function per change; replace and deactivate need a second admin (maker-checker) ──────────────
+-- _rows: jsonb array of {name, category, country, aliases[], date_of_birth, reference, name_normalized}.
+CREATE OR REPLACE FUNCTION public.aml_list_stage(_actor uuid, _list_code text, _file_name text, _sha256 text, _reason text, _mode text, _rows jsonb)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE up uuid; n integer := coalesce(jsonb_array_length(_rows), 0);
+BEGIN
+  IF NOT (public.has_role(_actor, 'admin') OR public.has_role(_actor, 'super_admin')) THEN RAISE EXCEPTION 'Only an admin can change screening lists'; END IF;
+  IF _mode NOT IN ('append', 'replace', 'deactivate') THEN RAISE EXCEPTION 'Unknown list change'; END IF;
+  IF _mode = 'deactivate' AND n > 0 THEN RAISE EXCEPTION 'Deactivating a list takes no rows'; END IF;
+  IF _mode <> 'deactivate' AND n = 0 THEN RAISE EXCEPTION 'The file has no rows'; END IF;
+  PERFORM pg_advisory_xact_lock(hashtext('aml_list:' || _list_code));
+  IF _mode <> 'append' AND EXISTS (SELECT 1 FROM public.aml_list_uploads WHERE list_code = _list_code AND status = 'proposed') THEN
+    RAISE EXCEPTION 'A change to this list is already waiting for a second admin';
+  END IF;
+  INSERT INTO public.aml_list_uploads(list_code, file_name, sha256, row_count, uploaded_by, reason, mode, status)
+    VALUES (_list_code, _file_name, _sha256, n, _actor, _reason, _mode, CASE WHEN _mode = 'append' THEN 'applied' ELSE 'proposed' END) RETURNING id INTO up;
+  INSERT INTO public.aml_list_entries(list_code, category, name, name_normalized, aliases, country, date_of_birth, reference, active, upload_id)
+    SELECT _list_code, r->>'category', r->>'name', coalesce(r->>'name_normalized', ''),
+      coalesce(ARRAY(SELECT jsonb_array_elements_text(coalesce(r->'aliases', '[]'::jsonb))), '{}'),
+      nullif(r->>'country', ''), nullif(r->>'date_of_birth', '')::date, nullif(r->>'reference', ''), _mode = 'append', up
+    FROM jsonb_array_elements(coalesce(_rows, '[]'::jsonb)) r;
+  PERFORM public.staff_control_audit(_actor, 'AML_LIST_' || upper(_mode), 'aml_list_uploads', up::text, NULL,
+    jsonb_build_object('list_code', _list_code, 'rows', n, 'sha256', _sha256, 'status', CASE WHEN _mode = 'append' THEN 'applied' ELSE 'proposed' END), _reason);
+  RETURN up;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.aml_list_decide(_actor uuid, _upload uuid, _approve boolean, _note text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE u public.aml_list_uploads; replaced integer := 0;
+BEGIN
+  IF NOT (public.has_role(_actor, 'admin') OR public.has_role(_actor, 'super_admin')) THEN RAISE EXCEPTION 'Only an admin can change screening lists'; END IF;
+  IF length(trim(coalesce(_note, ''))) < 3 THEN RAISE EXCEPTION 'A note is required'; END IF;
+  SELECT * INTO u FROM public.aml_list_uploads WHERE id = _upload FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'List change not found'; END IF;
+  IF u.status <> 'proposed' THEN RAISE EXCEPTION 'This list change was already decided'; END IF;
+  IF _approve AND u.uploaded_by = _actor THEN RAISE EXCEPTION 'A second admin must approve this list change'; END IF;
+  PERFORM pg_advisory_xact_lock(hashtext('aml_list:' || u.list_code));
+  IF _approve THEN
+    UPDATE public.aml_list_entries SET active = false, deactivated_at = now() WHERE list_code = u.list_code AND active AND upload_id IS DISTINCT FROM u.id;
+    GET DIAGNOSTICS replaced = ROW_COUNT;
+    UPDATE public.aml_list_entries SET active = true WHERE upload_id = u.id;
+  ELSE
+    UPDATE public.aml_list_entries SET deactivated_at = now() WHERE upload_id = u.id AND NOT active;
+  END IF;
+  UPDATE public.aml_list_uploads SET status = CASE WHEN _approve THEN 'applied' ELSE 'rejected' END, decided_by = CASE WHEN _approve THEN _actor END,
+    decided_at = now(), decision_note = left(_note, 1000), replaced_count = replaced WHERE id = u.id;
+  PERFORM public.staff_control_audit(_actor, CASE WHEN _approve THEN 'AML_LIST_APPROVE' ELSE 'AML_LIST_REJECT' END, 'aml_list_uploads', u.id::text, NULL,
+    jsonb_build_object('list_code', u.list_code, 'mode', u.mode, 'deactivated', replaced), _note);
+  RETURN jsonb_build_object('approved', _approve, 'deactivated', replaced, 'activated', CASE WHEN _approve THEN u.row_count ELSE 0 END);
+END $$;
+REVOKE ALL ON FUNCTION public.aml_list_stage(uuid, text, text, text, text, text, jsonb), public.aml_list_decide(uuid, uuid, boolean, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_list_stage(uuid, text, text, text, text, text, jsonb), public.aml_list_decide(uuid, uuid, boolean, text) TO service_role;
+
+-- Explicit installation probe for the server (fails open only when these tables are really absent).
+CREATE OR REPLACE FUNCTION public.aml_installed() RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT to_regclass('public.aml_cases') IS NOT NULL AND to_regclass('public.aml_screenings') IS NOT NULL AND to_regclass('public.aml_alerts') IS NOT NULL
+     AND to_regclass('public.aml_list_entries') IS NOT NULL AND to_regclass('public.aml_case_notes') IS NOT NULL AND to_regclass('public.party_risk_ratings') IS NOT NULL
+$$;
+REVOKE ALL ON FUNCTION public.aml_installed() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_installed() TO service_role;
 
 -- Parties due for (re)screening: never rated, or past next_rescreen_at (used by the scheduled job, oldest first).
 CREATE OR REPLACE FUNCTION public.aml_parties_due(_limit integer) RETURNS TABLE(user_id uuid)

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -27,19 +28,52 @@ async function screeningCase(subject = SELLER) {
   return { screening: s!.id, caseId: c!.id };
 }
 
-describe("0050 two-step reset requests (four-eyes)", () => {
-  it("one admin proposes, a different admin approves; self and proposer approval refused", async () => {
-    await expect(q(`SELECT mfa_reset_propose($1,$1,'Lost phone, confirmed by video')`, [A])).rejects.toThrow(/own two-step/);
-    await expect(q(`SELECT mfa_reset_propose($1,$2,'Lost phone, confirmed by video')`, [A, BUYER])).rejects.toThrow(/staff accounts/);
+describe("0050 two-step reset requests (four-eyes, works with two admins)", () => {
+  it("an admin proposes a reset for another staff member; only a third admin (not proposer, not target) approves", async () => {
     const [r] = await q<{ id: string }>(`SELECT mfa_reset_propose($1,$2,'Lost phone, confirmed by video') AS id`, [A, T]);
     await expect(q(`SELECT mfa_reset_propose($1,$2,'Lost phone again, second try')`, [B, T])).rejects.toThrow(/already waiting/);
-    await expect(q(`SELECT mfa_reset_decide($1,$2,true,'ok')`, [A, r!.id])).rejects.toThrow(/second admin/);
-    await expect(q(`SELECT mfa_reset_decide($1,$2,true,'ok')`, [T, r!.id])).rejects.toThrow(/Only an admin|second admin|own reset/);
+    await expect(q(`SELECT mfa_reset_decide($1,$2,true,'okay')`, [A, r!.id])).rejects.toThrow(/second admin/);
+    await expect(q(`SELECT mfa_reset_decide($1,$2,true,'okay')`, [T, r!.id])).rejects.toThrow(/Only an admin|own reset/);
     await q(`SELECT mfa_reset_decide($1,$2,true,'Called the person back')`, [B, r!.id]);
-    expect((await q(`SELECT status, decided_by FROM mfa_reset_requests WHERE id=$1`, [r!.id]))[0]).toEqual({ status: "approved", decided_by: B });
+    expect((await q(`SELECT status, decided_by, target_kind FROM mfa_reset_requests WHERE id=$1`, [r!.id]))[0]).toEqual({ status: "approved", decided_by: B, target_kind: "staff" });
     await expect(q(`SELECT mfa_reset_decide($1,$2,true,'again')`, [B, r!.id])).rejects.toThrow(/already decided/);
-    expect((await q(`SELECT action FROM audit_logs WHERE entity='mfa_reset_requests' AND action LIKE 'MFA_%' ORDER BY created_at`)).map((x: any) => x.action)).toEqual(["MFA_RESET_PROPOSE", "MFA_RESET_APPROVE"]);
     await expect(q(`UPDATE mfa_reset_requests SET decided_by = proposed_by WHERE id=$1`, [r!.id])).rejects.toThrow(/mfa_reset_four_eyes/);
+  });
+
+  it("with only two admins: an admin who lost the phone asks for their own reset and the OTHER admin approves", async () => {
+    const [r] = await q<{ id: string }>(`SELECT mfa_reset_propose($1,$1,'Lost my phone, call me to confirm') AS id`, [B]);
+    await expect(q(`SELECT mfa_reset_decide($1,$2,true,'self approve')`, [B, r!.id])).rejects.toThrow(/second admin/);
+    await q(`SELECT mfa_reset_decide($1,$2,true,'Video call with the person')`, [A, r!.id]);
+    expect((await q(`SELECT status, decided_by FROM mfa_reset_requests WHERE id=$1`, [r!.id]))[0]).toEqual({ status: "approved", decided_by: A });
+    const [w] = await q<{ id: string }>(`SELECT mfa_reset_propose($1,$1,'Lost my phone, call me to confirm') AS id`, [A]);
+    await q(`SELECT mfa_reset_decide($1,$2,false,'Found it again')`, [A, w!.id]);
+    expect((await q(`SELECT status FROM mfa_reset_requests WHERE id=$1`, [w!.id]))[0]).toEqual({ status: "rejected" });
+    expect((await q(`SELECT action FROM audit_logs WHERE action LIKE 'MFA_RESET_%' ORDER BY created_at`)).map((x: any) => x.action)).toContain("MFA_RESET_APPROVE");
+  });
+
+  it("customer factor reset: support-capable staff propose, an admin approves; customers cannot self-request; view-only staff cannot propose", async () => {
+    await expect(q(`SELECT mfa_reset_propose($1,$1,'I lost my phone please')`, [BUYER])).rejects.toThrow(/support/);
+    await expect(q(`SELECT mfa_reset_propose($1,$2,'Identity checked on a video call')`, [VIEWER, BUYER])).rejects.toThrow(/cannot propose/);
+    await expect(q(`SELECT mfa_reset_propose($1,$2,'Identity checked on a video call')`, [SUPPORT, T])).rejects.toThrow(/Only an admin/);
+    const [r] = await q<{ id: string }>(`SELECT mfa_reset_propose($1,$2,'Identity checked on a video call') AS id`, [SUPPORT, BUYER]);
+    await q(`SELECT mfa_reset_decide($1,$2,true,'Checked the ID document')`, [A, r!.id]);
+    expect((await q(`SELECT status, target_kind FROM mfa_reset_requests WHERE id=$1`, [r!.id]))[0]).toEqual({ status: "approved", target_kind: "customer" });
+  });
+
+  it("revoke_user_sessions ends the target's sessions (no-op where auth.sessions is absent)", async () => {
+    expect((await q(`SELECT revoke_user_sessions($1) AS n`, [T]))[0]).toEqual({ n: 0 });
+    await q(`CREATE TABLE auth.sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid)`);
+    await q(`INSERT INTO auth.sessions(user_id) VALUES ($1),($1),($2)`, [T, A]);
+    expect((await q(`SELECT revoke_user_sessions($1) AS n`, [T]))[0]).toEqual({ n: 2 });
+    expect((await q(`SELECT count(*)::int AS n FROM auth.sessions`))[0]).toEqual({ n: 1 });
+  });
+
+  it("re-applying 0050 with an unknown finance_records kind does not fail (constraint added NOT VALID)", async () => {
+    await q(`ALTER TABLE finance_records DROP CONSTRAINT finance_records_kind_check`);
+    await q(`INSERT INTO finance_records(actor_id, kind, subject_id, reason, idempotency_key) VALUES ($1,'legacy_kind_x','s','Fictional legacy row',gen_random_uuid())`, [A]);
+    await db.exec(readFileSync(new URL("../../drizzle/migrations/0038_0050_mfa_reset_and_compliance_settings.sql", import.meta.url), "utf8"));
+    expect((await q(`SELECT convalidated FROM pg_constraint WHERE conname='finance_records_kind_check'`))[0]).toEqual({ convalidated: false });
+    await expect(q(`INSERT INTO finance_records(actor_id, kind, subject_id, reason, idempotency_key) VALUES ($1,'other_unknown','s','x y z',gen_random_uuid())`, [A])).rejects.toThrow(/finance_records_kind_check/);
   });
 });
 
@@ -182,5 +216,129 @@ describe("0052 record retention guard", () => {
     await q(`DELETE FROM payout_accounts WHERE user_id=$1`, [OLD]);
     await q(`UPDATE profiles SET updated_at = now() - interval '9 years' WHERE id=$1`, [OLD]);
     await expect(q(`DELETE FROM profiles WHERE id=$1`, [OLD])).rejects.toThrow(/Retained record/);
+  });
+});
+
+describe("QA fixes on the AML database layer", () => {
+  const asUser = async <R = any>(uid: string, aal: "aal1" | "aal2", sql: string, params: unknown[] = []) => db.transaction(async (tx) => {
+    await tx.query(`SELECT set_config('test.uid', $1, true), set_config('test.aal', $2, true)`, [uid, aal]);
+    await tx.query(`SET LOCAL ROLE authenticated`);
+    return (await tx.query<R>(sql, params)).rows;
+  });
+
+  it("C1: a password-only (aal1) admin cannot read AML/KYC rows or change payout IBANs, fee rules or identity reviews; aal2 can; customers unaffected", async () => {
+    await q(`INSERT INTO payout_accounts(user_id, account_name, iban, verified) VALUES ($1,'Fictional Seller','SA0000000000000000000001',true) ON CONFLICT (user_id) DO UPDATE SET iban=excluded.iban, verified=true`, [SELLER]);
+    await q(`INSERT INTO fee_rules(currency, percent) VALUES ('SAR', 3)`);
+    const [doc] = await q<{ id: string }>(`INSERT INTO kyc_documents(user_id, file_path) VALUES ($1,'x/c1.pdf') RETURNING id`, [BUYER]);
+    // aal1 admin: nothing visible, nothing changed.
+    expect(await asUser(A, "aal1", `SELECT (SELECT count(*) FROM aml_cases)::int AS c, (SELECT count(*) FROM kyc_documents)::int AS k, (SELECT count(*) FROM payout_accounts)::int AS p`)).toEqual([{ c: 0, k: 0, p: 0 }]);
+    expect(await asUser(A, "aal1", `UPDATE payout_accounts SET iban='SA9999' WHERE user_id=$1 RETURNING 1`, [SELLER])).toEqual([]);
+    expect(await asUser(A, "aal1", `UPDATE kyc_documents SET status='approved' WHERE id=$1 RETURNING 1`, [doc!.id])).toEqual([]);
+    expect(await asUser(A, "aal1", `UPDATE fee_rules SET percent=0 RETURNING 1`)).toEqual([]);
+    await expect(asUser(A, "aal1", `INSERT INTO fee_rules(currency, percent) VALUES ('BHD', 0)`)).rejects.toThrow(/row-level security/);
+    expect((await q(`SELECT iban FROM payout_accounts WHERE user_id=$1`, [SELLER]))[0]).toEqual({ iban: "SA0000000000000000000001" });
+    // aal2 admin: the existing staff branches work again.
+    expect((await asUser(A, "aal2", `SELECT (SELECT count(*) FROM aml_cases)::int AS c`))[0]!.c).toBeGreaterThan(0);
+    expect(await asUser(A, "aal2", `UPDATE kyc_documents SET status='approved' WHERE id=$1 RETURNING 1 AS ok`, [doc!.id])).toEqual([{ ok: 1 }]);
+    // Customers (non-staff) keep their own access with an aal1 session.
+    expect(await asUser(SELLER, "aal1", `UPDATE payout_accounts SET account_name='Fictional Seller Co' WHERE user_id=$1 RETURNING 1 AS ok`, [SELLER])).toEqual([{ ok: 1 }]);
+    expect((await asUser(BUYER, "aal1", `SELECT count(*)::int AS k FROM kyc_documents`))[0]!.k).toBeGreaterThan(0);
+    // Storage (identity files): staff aal1 sees nothing.
+    await q(`INSERT INTO storage.objects(bucket_id, name) VALUES ('kyc-documents', $1)`, [`${A}/staff-own.pdf`]);
+    expect(await asUser(A, "aal1", `SELECT name FROM storage.objects`)).toEqual([]);
+    expect((await asUser(A, "aal2", `SELECT count(*)::int AS n FROM storage.objects`))[0]!.n).toBe(1);
+  });
+
+  it("C1 break-glass: a time-limited platform setting lets aal1 staff through; it expires by itself", async () => {
+    await q(`UPDATE platform_settings SET staff_mfa_break_glass_until = now() + interval '1 hour'`);
+    expect((await asUser(A, "aal1", `SELECT count(*)::int AS c FROM aml_cases`))[0]!.c).toBeGreaterThan(0);
+    await q(`UPDATE platform_settings SET staff_mfa_break_glass_until = now() - interval '1 minute'`);
+    expect(await asUser(A, "aal1", `SELECT count(*)::int AS c FROM aml_cases`)).toEqual([{ c: 0 }]);
+  });
+
+  it("LOW: the subject of a case cannot propose or approve decisions on it", async () => {
+    const { caseId } = await screeningCase(B);
+    await expect(q(`SELECT aml_case_propose($1,$2,'discount','It is not me, other DOB')`, [caseId, B])).rejects.toThrow(/about yourself/);
+    const [{ v }] = await q<{ v: number }>(`SELECT aml_case_propose($1,$2,'discount','Namesake with another DOB') AS v`, [caseId, A]) as [{ v: number }];
+    await expect(q(`SELECT aml_case_decide($1,$2,$3,true,'Not me')`, [caseId, B, v])).rejects.toThrow(/about yourself/);
+  });
+
+  it("LOW: the service role cannot change cases directly, even with the decision flag set (only the definer functions can)", async () => {
+    const { caseId } = await screeningCase(T);
+    await expect(db.transaction(async (tx) => {
+      await tx.query(`SET LOCAL ROLE service_role`);
+      await tx.query(`SELECT set_config('insight.aml_decision','on',true)`);
+      await tx.query(`UPDATE aml_cases SET holds_money=false, status='closed' WHERE id=$1`, [caseId]);
+    })).rejects.toThrow(/permission denied/);
+    await q(`SELECT aml_case_set_status($1,$2,'escalated','Needs the compliance officer')`, [A, caseId]);
+    await q(`SELECT aml_case_assign($1,$2,$3)`, [A, caseId, B]);
+    await expect(q(`SELECT aml_case_set_status($1,$2,'closed','skip four eyes')`, [A, caseId])).rejects.toThrow(/four-eyes/);
+    await expect(q(`SELECT aml_case_assign($1,$2,$3)`, [SUPPORT, caseId, A])).rejects.toThrow(/cannot work/);
+    expect((await q(`SELECT status, assignee_id FROM aml_cases WHERE id=$1`, [caseId]))[0]).toEqual({ status: "escalated", assignee_id: B });
+  });
+
+  it("H1: a held auction organiser (split beneficiary) is skipped by auto-release; other deals still release", async () => {
+    const ORG = "00000000-0000-4000-8000-0000000000e1";
+    const [auction] = await q<{ id: string }>(`INSERT INTO deals(ref, status, deal_type, amount, currency, buyer_id, seller_id, auto_release_at) VALUES ('DL-AUC','delivered','auction',2000,'SAR',$1,$2, now() - interval '1 day') RETURNING id`, [BUYER, SELLER]);
+    await q(`INSERT INTO deal_payout_splits(deal_id, beneficiary_id) VALUES ($1,$2)`, [auction!.id, ORG]);
+    const [plain] = await q<{ id: string }>(`INSERT INTO deals(ref, status, amount, currency, buyer_id, seller_id, auto_release_at) VALUES ('DL-PLAIN','delivered',500,'SAR',$1,$2, now() - interval '1 day') RETURNING id`, [BUYER, SELLER]);
+    await screeningCase(ORG);
+    await q(`SELECT run_auto_release()`);
+    expect((await q(`SELECT count(*)::int AS n FROM deal_transactions WHERE deal_id=$1 AND kind='release'`, [auction!.id]))[0]).toEqual({ n: 0 });
+    expect((await q(`SELECT count(*)::int AS n FROM deal_transactions WHERE deal_id=$1 AND kind='release'`, [plain!.id]))[0]).toEqual({ n: 1 });
+  });
+
+  it("M8: refunds are frozen only while a CONFIRMED match is on hold (not for potential matches, not after lift_hold)", async () => {
+    const P = "00000000-0000-4000-8000-0000000000f2";
+    await q(`INSERT INTO profiles(id, full_name) VALUES ($1,'Fictional Refund Buyer')`, [P]);
+    const { caseId } = await screeningCase(P);
+    const [d] = await q<{ id: string }>(`INSERT INTO deals(ref, status, amount, currency, buyer_id, seller_id) VALUES ('DL-REF','held',100,'SAR',$1,$2) RETURNING id`, [P, SELLER]);
+    const refund = () => q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency) VALUES ($1,'refund','processing',1,'SAR')`, [d!.id]);
+    await refund(); // potential match: refunds allowed
+    const step = async (dec: string, by: string, ok: string) => { const [{ v }] = await q<{ v: number }>(`SELECT aml_case_propose($1,$2,$3,'Fictional reason for the decision') AS v`, [caseId, by, dec]) as [{ v: number }]; await q(`SELECT aml_case_decide($1,$2,$3,true,'Approved after review')`, [caseId, ok, v]); };
+    await step("confirm_match", A, B);
+    await expect(refund()).rejects.toThrow(/Refund frozen/);
+    await step("lift_hold", B, A);
+    await refund();
+  });
+
+  it("M7: list replace is atomic and needs a second admin; append applies at once; every change is audited", async () => {
+    const rows = (names: string[]) => JSON.stringify(names.map((n) => ({ name: n, category: "internal_watchlist", name_normalized: n.toLowerCase(), aliases: [] })));
+    await q(`SELECT aml_list_stage($1,'qa_list','a.csv',repeat('a',64),'Initial fictional list','append',$2::jsonb)`, [A, rows(["Old One", "Old Two"])]);
+    const active = async () => (await q(`SELECT name FROM aml_list_entries WHERE list_code='qa_list' AND active ORDER BY name`)).map((r: any) => r.name);
+    expect(await active()).toEqual(["Old One", "Old Two"]);
+    const [{ id: up }] = await q<{ id: string }>(`SELECT aml_list_stage($1,'qa_list','b.csv',repeat('b',64),'Replace with v2','replace',$2::jsonb) AS id`, [A, rows(["New One"])]) as [{ id: string }];
+    expect(await active()).toEqual(["Old One", "Old Two"]);
+    await expect(q(`SELECT aml_list_stage($1,'qa_list','c.csv',repeat('c',64),'Another replace','replace',$2::jsonb)`, [B, rows(["X"])])).rejects.toThrow(/already waiting/);
+    await expect(q(`SELECT aml_list_decide($1,$2,true,'self')`, [A, up])).rejects.toThrow(/second admin/);
+    await q(`SELECT aml_list_decide($1,$2,true,'Checked the source file')`, [B, up]);
+    expect(await active()).toEqual(["New One"]);
+    const [{ id: del }] = await q<{ id: string }>(`SELECT aml_list_stage($1,'qa_list','-',repeat('d',64),'List withdrawn by source','deactivate','[]'::jsonb) AS id`, [B]) as [{ id: string }];
+    await q(`SELECT aml_list_decide($1,$2,true,'Agreed')`, [A, del]);
+    expect(await active()).toEqual([]);
+    await expect(q(`UPDATE aml_list_entries SET active=true WHERE list_code='qa_list'`)).resolves.toBeDefined(); // owner (tests) only
+    const g = await q(`SELECT has_table_privilege('service_role','aml_list_entries','UPDATE') AS u, has_table_privilege('service_role','aml_list_uploads','INSERT') AS i`);
+    expect(g[0]).toEqual({ u: false, i: false });
+    expect((await q(`SELECT action FROM audit_logs WHERE action LIKE 'AML_LIST_%' ORDER BY created_at`)).map((r: any) => r.action)).toEqual(["AML_LIST_APPEND", "AML_LIST_REPLACE", "AML_LIST_APPROVE", "AML_LIST_DEACTIVATE", "AML_LIST_APPROVE"]);
+  });
+
+  it("H2: audit rows written for AML tables carry identifiers only (no names, titles, matches or notes)", async () => {
+    const rows = await q(`SELECT old_value, new_value FROM audit_logs WHERE entity IN ('aml_cases','aml_screenings','aml_case_notes','aml_list_entries') AND action IN ('INSERT','UPDATE')`);
+    expect(rows.length).toBeGreaterThan(0);
+    const text = JSON.stringify(rows);
+    expect(text).not.toMatch(/title|Potential match|matches|body|Old One|New One|fictional/i);
+    for (const r of rows) for (const v of [r.old_value, r.new_value]) if (v) expect(Object.keys(v).every((k) => ["id", "case_id", "subject_user_id", "user_id", "upload_id"].includes(k))).toBe(true);
+  });
+
+  it("LOW retention: an open deal keeps everything retained; with no open deal the last activity counts; reset requests are retained", async () => {
+    const OLD = "00000000-0000-4000-8000-0000000000f3";
+    await q(`INSERT INTO profiles(id, full_name, updated_at) VALUES ($1,'Dormant Customer', now() - interval '13 years')`, [OLD]);
+    await q(`INSERT INTO payout_accounts(user_id, account_name) VALUES ($1,'Dormant Customer')`, [OLD]);
+    const [d] = await q<{ id: string }>(`INSERT INTO deals(ref, status, amount, currency, buyer_id, updated_at) VALUES ('DL-OLD','held',1,'SAR',$1, now() - interval '13 years') RETURNING id`, [OLD]);
+    await expect(q(`DELETE FROM payout_accounts WHERE user_id=$1`, [OLD])).rejects.toThrow(/Retained record/);
+    await q(`UPDATE deals SET status='completed', updated_at = now() - interval '13 years' WHERE id=$1`, [d!.id]);
+    await q(`UPDATE profiles SET updated_at = now() - interval '13 years' WHERE id=$1`, [OLD]);
+    await q(`DELETE FROM payout_accounts WHERE user_id=$1`, [OLD]);
+    await expect(q(`DELETE FROM mfa_reset_requests WHERE true`)).rejects.toThrow(/Retained record/);
   });
 });

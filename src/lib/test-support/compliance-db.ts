@@ -1,6 +1,6 @@
 /**
  * Test-only: an isolated PostgreSQL-compatible database (PGlite) with the minimal hosted schema the compliance migrations
- * touch, then the REAL migrations 0047, 0048, 0050, 0051 and 0052 (applied twice: they must be idempotent).
+ * touch, then the REAL migrations 0047, 0048, 0050, 0051, 0052 and 0053 (applied twice: they must be idempotent).
  * Fictional data only. Not imported by application code.
  */
 import { readFileSync } from "node:fs";
@@ -22,6 +22,7 @@ function financeRecords() {
 export const COMPLIANCE_MIGRATIONS = [
   "0047_cancellation_reviews.sql", "0048_cancellation_release_guard.sql",
   "0038_0050_mfa_reset_and_compliance_settings.sql", "0039_0051_aml_screening_monitoring_cases.sql", "0040_0052_record_retention_guard.sql",
+  "0041_0053_staff_aal2_rls.sql",
 ];
 
 export async function complianceDb() {
@@ -30,6 +31,7 @@ export async function complianceDb() {
     CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
     CREATE SCHEMA auth;
     CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('test.uid', true), '')::uuid $$;
+    CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$ SELECT jsonb_build_object('sub', current_setting('test.uid', true), 'aal', coalesce(nullif(current_setting('test.aal', true), ''), 'aal1')) $$;
     CREATE TABLE public.user_roles (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, role text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
     CREATE FUNCTION public.has_role(_user_id uuid, _role text) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id=_user_id AND role=_role) $$;
     CREATE TABLE public.audit_logs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, action text NOT NULL, entity text NOT NULL, entity_id text, old_value jsonb, new_value jsonb, ip text, created_at timestamptz NOT NULL DEFAULT now());
@@ -73,7 +75,23 @@ export async function complianceDb() {
     GRANT USAGE ON SCHEMA storage TO authenticated; GRANT SELECT, DELETE ON storage.objects TO authenticated; GRANT EXECUTE ON FUNCTION storage.foldername(text) TO authenticated;
     CREATE POLICY kyc_objects_select_own ON storage.objects FOR SELECT TO authenticated USING (bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text);
     CREATE POLICY kyc_objects_delete_own ON storage.objects FOR DELETE TO authenticated USING (bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text);
-    GRANT USAGE ON SCHEMA auth TO authenticated; GRANT SELECT ON public.kyc_documents TO authenticated;
+    GRANT USAGE ON SCHEMA auth TO authenticated; GRANT SELECT, UPDATE, DELETE ON public.kyc_documents TO authenticated;
+    -- Hosted policies with a staff branch (copied from the base migrations) to prove the aal2 restrictive policy (0053).
+    ALTER TABLE public.kyc_documents ENABLE ROW LEVEL SECURITY;
+    CREATE POLICY kyc_documents_select_own ON public.kyc_documents FOR SELECT TO authenticated USING (auth.uid() = user_id);
+    CREATE POLICY kyc_documents_select_staff ON public.kyc_documents FOR SELECT TO authenticated USING (public.has_role(auth.uid(), 'admin'));
+    CREATE POLICY kyc_documents_update_staff ON public.kyc_documents FOR UPDATE TO authenticated USING (public.has_role(auth.uid(), 'admin')) WITH CHECK (public.has_role(auth.uid(), 'admin'));
+    CREATE POLICY kyc_documents_delete_own_pending ON public.kyc_documents FOR DELETE TO authenticated USING (auth.uid() = user_id AND status = 'pending');
+    ALTER TABLE public.payout_accounts ENABLE ROW LEVEL SECURITY;
+    GRANT SELECT, INSERT, UPDATE ON public.payout_accounts TO authenticated;
+    CREATE POLICY pa_read ON public.payout_accounts FOR SELECT TO authenticated USING (auth.uid()=user_id OR public.has_role(auth.uid(),'admin'));
+    CREATE POLICY pa_upd ON public.payout_accounts FOR UPDATE TO authenticated USING (auth.uid()=user_id OR public.has_role(auth.uid(),'admin')) WITH CHECK (auth.uid()=user_id OR public.has_role(auth.uid(),'admin'));
+    CREATE TABLE public.fee_rules (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), currency text, percent numeric);
+    ALTER TABLE public.fee_rules ENABLE ROW LEVEL SECURITY;
+    GRANT SELECT, INSERT, UPDATE ON public.fee_rules TO anon, authenticated;
+    CREATE POLICY fee_rules_read ON public.fee_rules FOR SELECT TO anon, authenticated USING (true);
+    CREATE POLICY fee_rules_staff_write ON public.fee_rules FOR ALL TO authenticated USING (public.has_role(auth.uid(),'admin')) WITH CHECK (public.has_role(auth.uid(),'admin'));
+    GRANT SELECT ON ALL TABLES IN SCHEMA public TO authenticated; GRANT USAGE ON SCHEMA public TO authenticated;
     ${autoRelease()}
     ${financeRecords()}
   `);

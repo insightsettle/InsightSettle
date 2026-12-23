@@ -4,9 +4,12 @@
 -- below 10) after the relationship ends. A deletion request must never delete a record under retention: this guard
 -- refuses DELETE (and TRUNCATE) on those tables. Account deletion is therefore closure, not erasure, while retained.
 --
--- Relationship end: only an account with account_state = 'closed' has ended; the end is the latest of the profile's last
--- change, the party's last deal change and the last AML case change. Any other state = still active = retained.
---
+-- Relationship end (NULL = still active = retained):
+--  * any open deal (not released, completed, refunded, partially refunded, cancelled, rejected, expired or closed) → active;
+--  * otherwise the latest of the profile's last change, the party's last deal change and the last AML case change, i.e. the
+--    account closure (account_state = 'closed') or the last activity when the party has no open deal.
+-- Deleting a user in the database dashboard cascades to profiles and is therefore REFUSED while records are retained;
+-- close the account instead (see STATUS.md).
 -- Exceptions (narrow, explicit):
 --  * reset_demo_data (sandbox demo only) sets insight.demo_reset = 'on' for its own transaction; must be removed before
 --    live operations (documented in STATUS.md).
@@ -21,11 +24,14 @@ $$;
 
 CREATE OR REPLACE FUNCTION public.relationship_end(_user uuid) RETURNS timestamptz
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT CASE WHEN p.account_state = 'closed' THEN greatest(
+  SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM public.deals d WHERE (d.buyer_id = _user OR d.seller_id = _user)
+                 AND d.status::text NOT IN ('released', 'completed', 'refunded', 'partially_refunded', 'cancelled', 'rejected', 'expired', 'closed')) THEN NULL
+    ELSE greatest(
       p.updated_at,
       (SELECT max(d.updated_at) FROM public.deals d WHERE d.buyer_id = _user OR d.seller_id = _user),
       (SELECT max(c.updated_at) FROM public.aml_cases c WHERE c.subject_user_id = _user))
-    ELSE NULL END
+    END
   FROM public.profiles p WHERE p.id = _user
 $$;
 
@@ -53,11 +59,11 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE parties uuid[]; deal_id uuid; o jsonb;
 BEGIN
   IF TG_OP = 'TRUNCATE' THEN
-    IF coalesce(current_setting('insight.demo_reset', true), 'off') = 'on' AND TG_TABLE_NAME NOT LIKE 'aml\_%' AND TG_TABLE_NAME <> 'audit_logs' THEN RETURN NULL; END IF;
+    IF coalesce(current_setting('insight.demo_reset', true), 'off') = 'on' AND TG_TABLE_NAME NOT LIKE 'aml\_%' AND TG_TABLE_NAME NOT IN ('audit_logs', 'mfa_reset_requests') THEN RETURN NULL; END IF;
     RAISE EXCEPTION 'Retained record: % cannot be truncated (record retention policy)', TG_TABLE_NAME;
   END IF;
   -- Never deleted by the application.
-  IF TG_TABLE_NAME = 'audit_logs' OR TG_TABLE_NAME LIKE 'aml\_%' THEN
+  IF TG_TABLE_NAME IN ('audit_logs', 'mfa_reset_requests') OR TG_TABLE_NAME LIKE 'aml\_%' THEN
     RAISE EXCEPTION 'Retained record: % rows are kept for the retention period and are not deleted by the application', TG_TABLE_NAME;
   END IF;
   IF coalesce(current_setting('insight.demo_reset', true), 'off') = 'on' THEN RETURN OLD; END IF;
@@ -83,7 +89,7 @@ DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['deals', 'deal_transactions', 'ledger_entries', 'tax_invoices', 'deal_events', 'disputes', 'dispute_evidence', 'deal_attachments',
                            'kyc_documents', 'profiles', 'business_profiles', 'payout_accounts', 'audit_logs',
-                           'aml_list_uploads', 'aml_screenings', 'aml_alerts', 'aml_cases', 'aml_case_notes', 'aml_case_files'] LOOP
+                           'aml_list_uploads', 'aml_screenings', 'aml_alerts', 'aml_cases', 'aml_case_notes', 'aml_case_files', 'mfa_reset_requests'] LOOP
     IF to_regclass('public.' || t) IS NULL THEN CONTINUE; END IF;
     EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.%I', 'retention_guard_' || t, t);
     EXECUTE format('CREATE TRIGGER %I BEFORE DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.guard_record_retention()', 'retention_guard_' || t, t);
