@@ -327,4 +327,24 @@ Generated with `drizzle-kit generate --custom` after the `0037_0049_apply_pendin
 
 ### Before merging
 - Enable TOTP MFA in Lovable Cloud → Auth (factor enrolment and verification) before merging; otherwise staff cannot enrol and the console stays on the enrolment screen.
-- PR #4 uses journal entries 38–41 too and rewrites `run_auto_release`; after it merges, these four migrations are regenerated as journal 42+ (they are self-contained) and the auto-release patch in 0051 re-applies to the new function.
+- Merge order: PR #3 (this branch) first, then PR #4 on top of it; PR #4's migrations are regenerated as journal 42+. PR #4 rewrites `run_auto_release`: after its migration, re-run the auto-release block of 0051 (it matches the new function and inserts the AML skip).
+
+### QA round 2 fixes (23 Dec 2026, same branch)
+| Finding | Fix |
+|---|---|
+| N1 true match with same DOB not held | Residence (`profiles.country`) is never used as nationality. Nationality is an ISO-2 code from a dropdown (`profiles.nationality_code`, 0051; the free-text field is kept for display). A same-DOB sanctions/watchlist match is strong (hold, case titled "High: …") whatever the nationality or word order. QA repros (Omar Hussein 1970-01-01 SY vs resident SA; Khalid Saad Al-Harbi YE vs AE) hold. |
+| N2 cross-script, no DOB, no alert | Review threshold across scripts 0.80 (`crossScriptReviewThreshold`). «زيد قمر» / «خالد سعد الحربي» create `screening_review` alerts. |
+| N3 restrictive policy performance | 0053 rewrites every policy in public and storage that called `auth.uid()` bare to `(SELECT auth.uid())` (79 policies wrapped, 0 bare left). 400k-row check: a customer's notifications list went from a sequential scan (410 ms) to `Index Scan using notifications_user_created_idx` (1.4 ms). |
+| N4 refund-only exit | New four-eyes decision `refund_only` on a confirmed match: the buyer's refund passes, release and payout holds stay. `run_auto_release` never pays a party with a confirmed match, even after `lift_hold` (`aml_deal_auto_release_blocked`). |
+| N5 cancel could lose the refund | `aml_cancel_pending_deal` cancels and records the refund in one locked step; if a confirmed match freezes the refund the deal is not cancelled and staff are alerted. Milestone dispute refund no longer crashes on a refused insert. Isolated from PR #4's cancel function. |
+| N6 screening CPU | The list is indexed once (first consonant of each token, same across scripts) and only candidates are scored; lists load once per job run or money step; job batch 10 parties. 5,000 entries × 3 aliases: about 60 ms per party (4 subjects). |
+| L1 break-glass | Trigger caps the window at 4 hours and writes `STAFF_MFA_BREAK_GLASS_SET/CLEAR` audit rows; only admin-level staff pass during the window. |
+| L2 owner notices | In-app notice (and the `security-notice` email when the email service is configured) when a reset is requested for an account and when it is completed. |
+| L3 | Only "does not exist" errors count as a missing migration. A failed session revocation shows "approved, factor removed, sessions NOT revoked" with a retry. |
+| L4 | 0050–0052 apply over their first versions: new columns use `ADD COLUMN IF NOT EXISTS`, CHECK constraints are dropped and re-added by name, the first auto-release patch is replaced. Tested on PGlite with the round-1 files and on PostgreSQL with QA's upgrade script. |
+| L5 | Swapped name order is alert-only unless the DOB matches. |
+| L6 | `aml_install_state()` checks all 8 AML tables; only `none` skips the gate, `partial` fails closed. |
+| L7 | No self-review of identity documents; changing an earlier review needs a reason (10+ characters) and writes `KYC_REVIEW_CHANGED`. |
+| L8 | Merge order corrected: PR #3 first, then PR #4. |
+
+Calibration (QA's 40 fictional entries × 1,400 fictional customers): no DOB anywhere 1 hold (0.07%), 243 review alerts (17.4%); entries with DOB and customers with another DOB 0 holds, 0 alerts; entries and customers both with nationality code SA and no DOB 20 holds (1.43%), 224 alerts (16.0%). Review alerts do not hold money; the rate is high with name-only data and drops as dates of birth and nationality codes are collected.
