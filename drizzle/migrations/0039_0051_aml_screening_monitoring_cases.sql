@@ -328,3 +328,14 @@ BEGIN
   def := replace(def, needle, needle || E'\n           AND NOT public.aml_party_on_hold(deals.buyer_id) AND NOT public.aml_party_on_hold(deals.seller_id)');
   EXECUTE def;
 END $$;
+
+-- Parties due for (re)screening: never rated, or past next_rescreen_at (used by the scheduled job, oldest first).
+CREATE OR REPLACE FUNCTION public.aml_parties_due(_limit integer) RETURNS TABLE(user_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT p.id FROM public.profiles p LEFT JOIN public.party_risk_ratings r ON r.user_id = p.id
+  WHERE coalesce(trim(p.full_name), '') <> '' AND (r.user_id IS NULL OR r.next_rescreen_at <= now())
+  ORDER BY r.next_rescreen_at NULLS FIRST, p.created_at
+  LIMIT least(greatest(_limit, 1), 200)
+$$;
+REVOKE ALL ON FUNCTION public.aml_parties_due(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_parties_due(integer) TO service_role;

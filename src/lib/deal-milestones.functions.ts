@@ -214,6 +214,9 @@ export const approveMilestone = createServerFn({ method: "POST" })
     if (!isBuyer) throw new Error("Only the buyer can approve a milestone.");
     const m = await loadMilestone(admin, deal.id, data.milestoneId);
     if (m.status !== "submitted") throw new Error("Only a submitted milestone can be approved.");
+    // AML: rescreen both parties before a milestone release; a potential match holds it (nothing is claimed yet).
+    const { assertAmlMoneyStep } = await import("@/lib/aml.server");
+    await assertAmlMoneyStep(admin, { userIds: [deal.buyer_id, deal.seller_id], step: "release", screen: [deal.buyer_id, deal.seller_id].filter(Boolean), actorId: context.userId });
     const { data: claimed } = await admin.from("deal_milestones").update({ approved_at: new Date().toISOString(), auto_release_at: null })
       .eq("id", m.id).eq("status", "submitted").is("approved_at", null).select("id");
     if (!claimed?.length) throw new Error("This milestone is already approved.");

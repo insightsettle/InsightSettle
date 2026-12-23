@@ -151,6 +151,19 @@ export async function fundDealCore(context: { supabase: any; userId: string }, d
     return { ok: false, status: 'failed', provider: provider.id, providerLabel: provider.label, message: 'Your account cannot fund deals while suspended or restricted. Contact Insight support.' };
   if (deal.frozen)
     return { ok: false, status: 'failed', provider: provider.id, providerLabel: provider.label, message: 'This deal is frozen by Insight. Contact support.' };
+  // Two-step: a buyer who turned extra protection on funds only from an aal2 session (not for a provider-verified card
+  // payment, which the buyer already started from such a session).
+  if (!opts.providerVerified) {
+    const { customerMoneyStepUp } = await import('./mfa.server');
+    const stepUp = await customerMoneyStepUp(admin, context as { userId: string; claims?: unknown }, 'funding', 0);
+    if (stepUp) return { ok: false, status: 'failed', provider: provider.id, providerLabel: provider.label, message: stepUp };
+  }
+  // AML: no funding while a party has a screening match under review (parties never screened are screened now).
+  {
+    const { amlMoneyGate } = await import('./aml.server');
+    const gate = await amlMoneyGate(admin, { userIds: [deal.buyer_id, deal.seller_id], step: 'funding', screenIfNever: [deal.buyer_id, deal.seller_id].filter(Boolean), actorId: context.userId });
+    if (!gate.ok) return { ok: false, status: 'failed', provider: provider.id, providerLabel: provider.label, message: gate.message };
+  }
   if (deal.status === 'pending_funding' && deal.payment_deadline_at && Date.parse(deal.payment_deadline_at) <= Date.now())
     return { ok: false, status: 'failed', provider: provider.id, providerLabel: provider.label, message: 'The payment deadline has ended. Contact Insight support.' };
   // T2: the demo provider can decline a payment on request; never available with a live provider.

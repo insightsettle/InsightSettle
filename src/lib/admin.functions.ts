@@ -83,6 +83,11 @@ export const setVerificationStatus = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const admin = await assertStaff(context, "support");
+    if (data.status === "verified") {
+      // AML: identity verification screens the person (and any business, authorised person and payout holder).
+      const [{ screenBeforeVerification }, notify] = await Promise.all([import("./aml.server"), import("./notify.server")]);
+      await screenBeforeVerification(admin, data.userId, "identity_verification", context.userId, notify);
+    }
     const { error } = await admin
       .from("profiles")
       .update({ verification_status: data.status })
@@ -120,7 +125,8 @@ export const verifyBusinessProfile = createServerFn({ method: 'POST' })
   .inputValidator((input: unknown) => z.object({ userId: z.string().uuid() }).parse(input))
   .handler(async ({ data, context }) => {
     const admin = await assertStaff(context, "support");
-    const { verifyMemberRecord } = await import('./staff-verification.server');
+    const [{ verifyMemberRecord }, { screenBeforeVerification }, notify] = await Promise.all([import('./staff-verification.server'), import('./aml.server'), import('./notify.server')]);
+    await screenBeforeVerification(admin, data.userId, 'business_verification', context.userId, notify);
     return verifyMemberRecord(admin, context.userId, data.userId, 'business', false);
   });
 
@@ -129,7 +135,8 @@ export const verifyPayoutAccount = createServerFn({ method: 'POST' })
   .inputValidator((input: unknown) => z.object({ userId: z.string().uuid() }).parse(input))
   .handler(async ({ data, context }) => {
     const admin = await assertStaff(context, "finance");
-    const [{ verifyMemberRecord }, { getPaymentProvider }] = await Promise.all([import('./staff-verification.server'), import('./payment-provider.server')]);
+    const [{ verifyMemberRecord }, { getPaymentProvider }, { screenBeforeVerification }, notify] = await Promise.all([import('./staff-verification.server'), import('./payment-provider.server'), import('./aml.server'), import('./notify.server')]);
+    await screenBeforeVerification(admin, data.userId, 'payout_verification', context.userId, notify);
     return verifyMemberRecord(admin, context.userId, data.userId, 'payout', !getPaymentProvider().connected);
   });
 
