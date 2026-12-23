@@ -118,9 +118,17 @@ export const amlCases = createServerFn({ method: "GET" }).middleware([requireSup
     return rows.map((r) => ({ ...r, subject_name: who[r.subject_user_id] ?? "", assignee_name: r.assignee_id ? who[r.assignee_id] ?? "" : null }));
   });
 
+/** Deals a refund_only decision would cover now; undefined when the check is unavailable (the database still decides). */
+async function refundOnlyDeals(db: any, caseId: string): Promise<string[] | undefined> {
+  const { data, error } = await db.rpc("aml_case_refund_only_deals", { _case: caseId });
+  if (error) return undefined;
+  return Array.isArray(data) ? (data as string[]) : [];
+}
+
 async function loadCaseBundle(db: any, caseId: string) {
   const c = await must<any>(db.from("aml_cases").select("*").eq("id", caseId).maybeSingle());
   if (!c) throw new Error("AML case not found.");
+  c.refund_only_deals = await refundOnlyDeals(db, caseId);
   const uid = c.subject_user_id as string;
   const [notes, screenings, alerts, files, profile, business, payout, rating, deals, kyc] = await Promise.all([
     must<any[]>(db.from("aml_case_notes").select("*").eq("case_id", caseId).order("created_at")),
@@ -198,6 +206,7 @@ export const amlCasePropose = createServerFn({ method: "POST" }).middleware([req
     const db = await amlStaff(context, "finance");
     const c = await must<CaseRow | null>(db.from("aml_cases").select("id, subject_user_id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposal_version, refund_allowed").eq("id", data.caseId).maybeSingle());
     if (!c) throw new Error("AML case not found.");
+    c.refund_only_deals = await refundOnlyDeals(db, c.id);
     if ((c as any).subject_user_id === context.userId) throw new Error("You cannot decide a case about yourself.");
     const step = caseDecisionStep({ actorId: context.userId, decision: data.decision, c });
     if (step.kind !== "propose") throw new Error(step.kind === "refuse" ? step.message : "A decision is already proposed.");
@@ -212,8 +221,9 @@ export const amlCaseDecide = createServerFn({ method: "POST" }).middleware([requ
   .inputValidator((i: unknown) => z.object({ caseId: uuid, version: z.number().int().min(1), approve: z.boolean(), note: z.string().trim().min(3).max(2000) }).parse(i))
   .handler(async ({ context, data }) => {
     const db = await amlStaff(context, "finance");
-    const c = await must<any>(db.from("aml_cases").select("id, subject_user_id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposed_at, proposal_version, refund_allowed").eq("id", data.caseId).maybeSingle());
+    const c = await must<any>(db.from("aml_cases").select("id, subject_user_id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposed_at, proposal_version, refund_allowed, proposed_refund_deal_ids").eq("id", data.caseId).maybeSingle());
     if (!c) throw new Error("AML case not found.");
+    c.refund_only_deals = await refundOnlyDeals(db, c.id);
     if (c.subject_user_id === context.userId) throw new Error("You cannot decide a case about yourself.");
     if (data.approve) {
       const step = caseDecisionStep({ actorId: context.userId, decision: c.proposed_decision, c, version: data.version });

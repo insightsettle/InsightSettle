@@ -184,7 +184,9 @@ describe("case four-eyes rules (mirror of the database step)", () => {
     expect(allowedDecisions(c({}))).toEqual(["discount", "confirm_match", "close"]);
     expect(allowedDecisions(c({ origin: "alert", holds_money: false }))).toEqual(["close"]);
     expect(allowedDecisions(c({ status: "escalated", decision: "confirmed_match" }))).toEqual(["close", "lift_hold", "refund_only"]);
-    expect(allowedDecisions(c({ status: "escalated", decision: "confirmed_match", refund_allowed: true }))).toEqual(["close", "lift_hold"]);
+    // refund_only only while there are open deals where the matched party is the seller/beneficiary not yet covered (QA round 3 M2).
+    expect(allowedDecisions(c({ status: "escalated", decision: "confirmed_match", refund_only_deals: [] }))).toEqual(["close", "lift_hold"]);
+    expect(allowedDecisions(c({ status: "escalated", decision: "confirmed_match", refund_allowed: true, refund_only_deals: ["deal-2"] }))).toEqual(["close", "lift_hold", "refund_only"]);
     expect(applyDecision(c({ status: "escalated", decision: "confirmed_match" }), "refund_only")).toEqual({ status: "escalated", holds_money: true, decision: "confirmed_match" });
   });
   it("propose, then only a different person approves the same version", () => {
