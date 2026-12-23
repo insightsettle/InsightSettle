@@ -320,7 +320,9 @@ export const cancelDeal = createServerFn({ method: "POST" })
       const missing = atomic.error && /aml_cancel_pending_deal/.test(String(atomic.error.message ?? "")) && ["PGRST202", "42883"].includes(String(atomic.error.code ?? ""));
       if (atomic.error && !missing) throw new Error(String(atomic.error.message ?? "The deal could not be cancelled."));
       if (!missing) {
-        const result = atomic.data as { status: "cancelled" | "refund_frozen"; refund_id?: string | null };
+        // One refund per confirmed funding (refund_ids); a funding still in progress makes the database refuse the cancel
+        // with "Funding in progress, try again in a few minutes" (shown as is).
+        const result = atomic.data as { status: "cancelled" | "refund_frozen"; refund_id?: string | null; refund_ids?: string[] | null };
         if (result.status === "refund_frozen") {
           await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Cancellation requested — paused for review", note: data.reason });
           await notify.notifyUsers(db, { dealId: deal.id, title: `Cancellation paused for compliance review — ${deal.ref}`, body: "A party asked to cancel; the refund is frozen by a confirmed compliance match. Decide with the compliance officer (AML queue: refund only).", kind: "system", recipients: await notify.staffUserIds(db) });
@@ -329,7 +331,8 @@ export const cancelDeal = createServerFn({ method: "POST" })
         }
         await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Deal cancelled", note: data.reason });
         await notify.notifyDealParties(db, deal.id, { title: `Deal ${deal.ref} was cancelled`, body: data.reason, kind: "deal" });
-        if (result.refund_id) await simConfirm(db, notify, [result.refund_id]);
+        const refundIds = result.refund_ids?.length ? result.refund_ids : result.refund_id ? [result.refund_id] : [];
+        if (refundIds.length) await simConfirm(db, notify, refundIds);
         return { status: "cancelled" as const };
       }
       const { data: paid } = await db

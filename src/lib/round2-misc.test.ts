@@ -22,7 +22,7 @@ describe("L2: the account owner is told about resets", () => {
   it("in-app notice on request (own or proposed by staff) and on completion; email when the email service is configured", () => {
     const src = readFileSync(new URL("./security.functions.ts", import.meta.url), "utf8");
     expect(src.match(/notifyOwner\(db, [^,]+, "requested"\)/g)?.length).toBe(2);
-    expect(src).toMatch(/notifyOwner\(db, request\.target_user_id, "completed"\)/);
+    expect(src).toMatch(/notifyOwner\(db, request\.target_user_id, "completed", sessions\.revoked\)/);
     const registry = readFileSync(new URL("./email-templates/registry.ts", import.meta.url), "utf8");
     expect(registry).toMatch(/'security-notice': securityNotice/);
   });

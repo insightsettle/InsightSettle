@@ -36,19 +36,16 @@ export type StaffSecurityRow = { userId: string; name: string; roles: string[]; 
 export type MfaResetRow = { id: string; target_user_id: string; target_kind: string; proposed_by: string; reason: string; status: string; decided_by: string | null; decided_at: string | null; decision_note: string | null; completed_at: string | null; factors_removed: number | null; sessions_revoked_at?: string | null; sessions_error?: string | null; created_at: string };
 
 /** Tells the account owner (in-app, and by email when the email service is configured). Never throws. */
-async function notifyOwner(db: any, userId: string, event: "requested" | "completed") {
+async function notifyOwner(db: any, userId: string, event: "requested" | "completed", sessionsEnded = false) {
   try {
     const notify = await import("./notify.server");
-    await notify.notifyUsers(db, {
-      title: event === "completed" ? "Two-step verification was removed from your account · أُزيل التحقق بخطوتين من حسابك" : "A two-step reset was requested for your account · طُلبت إعادة ضبط التحقق بخطوتين لحسابك",
-      body: event === "completed" ? "Two staff members approved it and your sessions were ended. If you did not ask for this, contact Insight support now." : "Nothing changes until a second staff member confirms who you are. If you did not ask for this, contact Insight support now.",
-      kind: "system", recipients: [userId],
-    });
+    const { mfaOwnerNotice } = await import("./mfa");
+    await notify.notifyUsers(db, { ...mfaOwnerNotice(event, sessionsEnded), kind: "system", recipients: [userId] });
     const { data } = await db.auth.admin.getUserById(userId);
     const email = data?.user?.email as string | undefined;
     if (email && process.env["LOVABLE_API_KEY"]) {
       const { sendTemplateEmail } = await import("./email-templates/send-email");
-      await sendTemplateEmail("security-notice", email, { templateData: { event }, idempotencyKey: `security-notice-${userId}-${event}-${Math.floor(Date.now() / 600_000)}` });
+      await sendTemplateEmail("security-notice", email, { templateData: { event, sessionsEnded }, idempotencyKey: `security-notice-${userId}-${event}-${Math.floor(Date.now() / 600_000)}` });
     }
   } catch (e) {
     console.warn("security notice not sent", e instanceof Error ? e.message : "error");
@@ -158,7 +155,8 @@ async function completeReset(db: any, actorId: string, request: MfaResetRow) {
   // End the target's sessions so an attacker holding one cannot continue (access tokens expire within the JWT lifetime).
   const sessions = await revokeSessions(db, request);
   check(await db.from("audit_logs").insert({ user_id: actorId, action: "MFA_RESET_COMPLETED", entity: "mfa_reset_requests", entity_id: request.id, new_value: { target: request.target_user_id, factors_removed: removed, sessions_revoked: sessions.revoked, sessions: sessions.count }, created_at: new Date().toISOString() }));
-  if (!request.completed_at) await notifyOwner(db, request.target_user_id, "completed");
+  // "Sessions were ended" only when revoking them worked; otherwise the notice says open sessions end within an hour.
+  if (!request.completed_at) await notifyOwner(db, request.target_user_id, "completed", sessions.revoked);
   return { removed, sessionsRevoked: sessions.revoked };
 }
 

@@ -90,3 +90,20 @@ export function mfaResetStep(input: { actorId: string; targetId: string; request
   if (input.request.proposed_by === input.actorId) return { kind: "refuse", message: "A second admin must approve this reset." };
   return { kind: "approve" };
 }
+
+/**
+ * In-app text of the owner's security notice. "Sessions were ended" is said only when revoking them succeeded; otherwise
+ * the owner is told that open sessions end within an hour (the access-token lifetime).
+ */
+export function mfaOwnerNotice(event: "requested" | "completed", sessionsEnded = false): { title: string; body: string } {
+  if (event === "requested") return {
+    title: "A two-step reset was requested for your account · طُلبت إعادة ضبط التحقق بخطوتين لحسابك",
+    body: "Nothing changes until a second staff member confirms who you are. If you did not ask for this, contact Insight support now.",
+  };
+  return {
+    title: "Two-step verification was removed from your account · أُزيل التحقق بخطوتين من حسابك",
+    body: sessionsEnded
+      ? "Two staff members approved it and your sessions were ended. If you did not ask for this, contact Insight support now."
+      : "Two staff members approved it. Any session still open will end within an hour. If you did not ask for this, contact Insight support now.",
+  };
+}
