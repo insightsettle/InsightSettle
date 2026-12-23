@@ -196,7 +196,7 @@ export const amlCasePropose = createServerFn({ method: "POST" }).middleware([req
   .inputValidator((i: unknown) => z.object({ caseId: uuid, decision: z.enum(CASE_DECISIONS), reason: z.string().trim().min(10).max(2000) }).parse(i))
   .handler(async ({ context, data }) => {
     const db = await amlStaff(context, "finance");
-    const c = await must<CaseRow | null>(db.from("aml_cases").select("id, subject_user_id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposal_version").eq("id", data.caseId).maybeSingle());
+    const c = await must<CaseRow | null>(db.from("aml_cases").select("id, subject_user_id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposal_version, refund_allowed").eq("id", data.caseId).maybeSingle());
     if (!c) throw new Error("AML case not found.");
     if ((c as any).subject_user_id === context.userId) throw new Error("You cannot decide a case about yourself.");
     const step = caseDecisionStep({ actorId: context.userId, decision: data.decision, c });
@@ -212,7 +212,7 @@ export const amlCaseDecide = createServerFn({ method: "POST" }).middleware([requ
   .inputValidator((i: unknown) => z.object({ caseId: uuid, version: z.number().int().min(1), approve: z.boolean(), note: z.string().trim().min(3).max(2000) }).parse(i))
   .handler(async ({ context, data }) => {
     const db = await amlStaff(context, "finance");
-    const c = await must<any>(db.from("aml_cases").select("id, subject_user_id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposed_at, proposal_version").eq("id", data.caseId).maybeSingle());
+    const c = await must<any>(db.from("aml_cases").select("id, subject_user_id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposed_at, proposal_version, refund_allowed").eq("id", data.caseId).maybeSingle());
     if (!c) throw new Error("AML case not found.");
     if (c.subject_user_id === context.userId) throw new Error("You cannot decide a case about yourself.");
     if (data.approve) {

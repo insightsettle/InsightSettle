@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { MONEY_HOLD_MESSAGE } from "./aml/cases";
-import { amlMoneyGate, heldDealIds, isAmlNotInstalled, runAmlJobs, screenBeforeVerification, screenParty } from "./aml.server";
+import { amlMoneyGate, heldDealIds, isAmlNotInstalled, RESCREEN_BATCH, runAmlJobs, screenBeforeVerification, screenParty } from "./aml.server";
 import { amlTables, fakeDataApi } from "./test-support/fake-data-api";
 
 // Fictional people and lists only.
@@ -156,5 +156,34 @@ describe("QA fixes in the AML server layer", () => {
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toMatch(/paused for review/);
     expect((err as Error).message).not.toMatch(/match|AML-|case/i);
+  });
+});
+
+describe("QA round 2 in the server layer", () => {
+  it("L6: a partial AML install fails closed (only 'none' skips the gate)", async () => {
+    const api = amlTables({ profiles: [], deals: [] } as any);
+    delete (api.tables as any)["aml_cases"];
+    expect((await amlMoneyGate(api, { userIds: [BUYER, SELLER], step: "release" })).ok).toBe(false);
+  });
+
+  it("N1: the nationality CODE is screened; residence is not used as nationality", async () => {
+    const entry = { ...list("Zaid Qamar", "sanctions", null), country: "SY" };
+    const api = amlTables({ aml_list_entries: [entry], profiles: [{ id: SELLER, full_name: "Zaid Qamar", country: "SY", nationality: "Syrian", nationality_code: null, created_at: "2025-01-01T00:00:00Z" }], deals: [] });
+    expect((await screenParty(api, SELLER, "rescreen", null)).result).toBe("clear"); // residence SY, no code: review only
+    api.tables["profiles"]![0]!["nationality_code"] = "SY";
+    api.tables["aml_screenings"]!.length = 0; api.tables["aml_alerts"]!.length = 0;
+    expect((await screenParty(api, SELLER, "rescreen", null)).result).toBe("potential_match");
+    expect(api.tables["aml_cases"]![0]!["title"]).toMatch(/^High:/);
+  });
+
+  it("N6: the scheduled job loads and indexes the lists once per run and screens a small batch", async () => {
+    const { api } = setup();
+    let listReads = 0;
+    const counting = { ...api, from: (t: string) => { if (t === "aml_list_entries") listReads++; return api.from(t); } };
+    for (let i = 0; i < 15; i++) api.tables["profiles"]!.push({ id: `p${i}`, full_name: `Fictional Person ${i}`, created_at: "2025-01-01T00:00:00Z" });
+    const r = await runAmlJobs(counting);
+    expect(r.screened).toBe(RESCREEN_BATCH);
+    // one read for the screening context + the rating's high-risk-country lookups (no per-party list reload)
+    expect(listReads).toBeLessThanOrEqual(1 + RESCREEN_BATCH + 1);
   });
 });

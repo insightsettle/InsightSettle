@@ -9,7 +9,7 @@
  *  - localListProvider: lists stored in aml_list_entries, uploaded by staff as CSV (audited).
  *  - externalVendorStub: placeholder for a future commercial screening vendor adapter; NOT CONNECTED, never reports clear.
  */
-import { matchNames, normalizeName } from "./normalize";
+import { matchTokens, nameTokens, normalizeName, skeleton } from "./normalize";
 
 export const LIST_CATEGORIES = ["sanctions", "pep", "internal_watchlist", "high_risk_country"] as const;
 export type ListCategory = (typeof LIST_CATEGORIES)[number];
@@ -21,6 +21,7 @@ export type ListEntry = {
 };
 
 export type SubjectKind = "person" | "business" | "authorised_person" | "payout_account";
+/** country = residence (high-risk-country flag only); nationality = ISO 3166 alpha-2 code (compared with list entries). */
 export type ScreeningSubject = { userId: string; kind: SubjectKind; name: string; country: string | null; nationality?: string | null; dateOfBirth?: string | null };
 
 export type MatchStrength = "strong" | "review";
@@ -28,7 +29,7 @@ export type ScreeningMatch = {
   entryId: string; listCode: string; category: ListCategory; subjectKind: SubjectKind; subjectName: string;
   /** The entry's main name (suppression key), and the name or alias that matched. */
   entryName: string; matchedName: string; score: number; basis: "name" | "country"; reference: string | null;
-  strength?: MatchStrength; dob?: "match" | "conflict" | "unknown"; nationality?: "match" | "conflict" | "unknown";
+  strength?: MatchStrength; dob?: "match" | "conflict" | "unknown"; nationality?: "match" | "conflict" | "unknown"; severity?: "high" | "medium" | "low";
 };
 
 export type ScreeningResult = "clear" | "potential_match" | "confirmed_match";
@@ -45,6 +46,8 @@ export interface ScreeningProvider {
 
 /** Review threshold: a weaker match creates an alert for staff review, without holding money. */
 export const DEFAULT_MATCH_THRESHOLD = 0.88;
+/** Across scripts (Arabic vs Latin) the skeleton scores are capped, so the review threshold is lower. */
+export const DEFAULT_CROSS_SCRIPT_REVIEW_THRESHOLD = 0.8;
 /** Hold threshold: a money hold needs at least this score AND every listed token present (see matchStrength). */
 export const DEFAULT_HOLD_THRESHOLD = 0.95;
 export const HOLD_TOKEN_MINIMUM = 0.9;
@@ -54,34 +57,61 @@ function country2(c: string | null | undefined): string | null {
   return /^[A-Z]{2}$/.test(v) ? v : null;
 }
 
+type Evidence = "match" | "conflict" | "unknown";
 /**
  * Strength of one name match.
- *  strong (opens a case with a money hold; sanctions and internal watchlists only):
- *    no contradicting date of birth or nationality, AND either
- *    - score ≥ holdThreshold, every listed token ≥ HOLD_TOKEN_MINIMUM, and a corroborating identifier (same date of birth or
- *      nationality) or a full same-script name of at least three tokens; or
- *    - the same date of birth with score ≥ 0.85 and every listed token ≥ 0.8 (e.g. an Arabic spelling of a Latin entry).
- *  review (alert only, no hold): any other match ≥ reviewThreshold with every listed token ≥ 0.8 and no contradicting DOB.
- *  PEP matches are never "strong": a politically exposed person needs enhanced due diligence, not a freeze.
+ *  strong (opens a case with a money hold, high severity; sanctions and internal watchlists only):
+ *    - the SAME date of birth with score ≥ 0.85 and every listed token ≥ 0.8. A date-of-birth match outweighs a missing,
+ *      uncertain or different nationality (dual nationality, residence data) and the word order; or
+ *    - no date of birth on one side: score ≥ holdThreshold, every listed token ≥ HOLD_TOKEN_MINIMUM, the same word order,
+ *      no contradicting nationality, and the same nationality code or a full same-script name of at least three tokens.
+ *  review (alert only, no hold): any other match ≥ the review threshold (lower across scripts) with every listed
+ *    token ≥ 0.8. A different date of birth rules a match out. PEP matches are never "strong" (enhanced due diligence).
+ * Residence is never used as nationality.
  */
-export function matchStrength(m: { score: number; entryCoverage: number; entryTokens: number; crossScript: boolean }, ctx: {
-  category: ListCategory; dob: "match" | "conflict" | "unknown"; nationality: "match" | "conflict" | "unknown"; holdThreshold: number; reviewThreshold: number;
+export function matchStrength(m: { score: number; entryCoverage: number; entryTokens: number; crossScript: boolean; ordered?: boolean }, ctx: {
+  category: ListCategory; dob: Evidence; nationality: Evidence; holdThreshold: number; reviewThreshold: number; crossScriptReviewThreshold?: number;
 }): MatchStrength | null {
   if (ctx.dob === "conflict") return null;
-  const corroborated = ctx.dob === "match" || ctx.nationality === "match";
-  const strong = ctx.nationality !== "conflict" && (
-    (m.score >= ctx.holdThreshold && m.entryCoverage >= HOLD_TOKEN_MINIMUM && (corroborated || (m.entryTokens >= 3 && !m.crossScript)))
-    || (ctx.dob === "match" && m.score >= 0.85 && m.entryCoverage >= 0.8));
+  const byDob = ctx.dob === "match" && m.score >= 0.85 && m.entryCoverage >= 0.8;
+  const byName = ctx.nationality !== "conflict" && m.ordered !== false && m.score >= ctx.holdThreshold && m.entryCoverage >= HOLD_TOKEN_MINIMUM
+    && (ctx.nationality === "match" || (m.entryTokens >= 3 && !m.crossScript));
+  const strong = byDob || byName;
   if (strong && ctx.category !== "pep") return "strong";
-  if (strong || (m.score >= ctx.reviewThreshold && m.entryCoverage >= 0.8)) return "review";
+  const review = m.crossScript ? (ctx.crossScriptReviewThreshold ?? DEFAULT_CROSS_SCRIPT_REVIEW_THRESHOLD) : ctx.reviewThreshold;
+  if (strong || (m.score >= review && m.entryCoverage >= 0.8)) return "review";
   return null;
 }
 
-/** Matches subjects against stored lists. Name categories need a fuzzy score; country entries flag only. */
-export function localListProvider(entries: readonly ListEntry[], opts: { threshold?: number; holdThreshold?: number } = {}): ScreeningProvider {
+/** First consonant of each token's skeleton (the same across Arabic and Latin spellings), used to pre-filter entries. */
+function tokenKeys(tokens: string[]): string[] {
+  return tokens.map((t) => skeleton(t).charAt(0) || "*");
+}
+
+/**
+ * Matches subjects against stored lists. Name categories need a fuzzy score; country entries flag only.
+ * Performance: the list is indexed once by token keys; only entries whose every token (all but one for 3+ tokens) has a
+ * key present in the screened name are scored (a token without a similar first consonant cannot reach the 0.8 minimum).
+ */
+export function localListProvider(entries: readonly ListEntry[], opts: { threshold?: number; holdThreshold?: number; crossScriptReviewThreshold?: number } = {}): ScreeningProvider {
   const reviewThreshold = opts.threshold ?? DEFAULT_MATCH_THRESHOLD;
   const holdThreshold = opts.holdThreshold ?? DEFAULT_HOLD_THRESHOLD;
+  const crossScriptReviewThreshold = opts.crossScriptReviewThreshold ?? DEFAULT_CROSS_SCRIPT_REVIEW_THRESHOLD;
   const active = entries.filter((e) => e.active);
+  const countryEntries = active.filter((e) => e.category === "high_risk_country");
+  type Variant = { entry: ListEntry; name: string; tokens: string[]; keys: string[] };
+  const variants: Variant[] = [];
+  const byKey = new Map<string, number[]>();
+  for (const e of active) {
+    if (e.category === "high_risk_country") continue;
+    for (const name of [e.name, ...(e.aliases ?? [])]) {
+      const tokens = nameTokens(name);
+      const keys = tokenKeys(tokens);
+      if (!keys.length) continue;
+      const i = variants.push({ entry: e, name, tokens, keys }) - 1;
+      for (const k of new Set(keys)) byKey.set(k, [...(byKey.get(k) ?? []), i]);
+    }
+  }
   return {
     id: "local_list",
     label: "Insight local lists",
@@ -91,30 +121,42 @@ export function localListProvider(entries: readonly ListEntry[], opts: { thresho
       let highRiskCountry = false;
       for (const s of subjects) {
         if (!normalizeName(s.name)) continue;
-        const countries = new Set([country2(s.country), country2(s.nationality)].filter((c): c is string => !!c));
-        for (const e of active) {
-          if (e.category === "high_risk_country") {
-            const c = country2(e.country);
-            if (c && countries.has(c)) {
-              highRiskCountry = true;
-              matches.push({ entryId: e.id, listCode: e.list_code, category: e.category, subjectKind: s.kind, subjectName: s.name, entryName: e.name, matchedName: e.name, score: 1, basis: "country", reference: e.reference });
-            }
-            continue;
+        const residence = country2(s.country), nationalityCode = country2(s.nationality);
+        // High-risk country flag: residence or nationality.
+        const riskCountries = new Set([residence, nationalityCode].filter((c): c is string => !!c));
+        for (const e of countryEntries) {
+          const c = country2(e.country);
+          if (c && riskCountries.has(c)) {
+            highRiskCountry = true;
+            matches.push({ entryId: e.id, listCode: e.list_code, category: e.category, subjectKind: s.kind, subjectName: s.name, entryName: e.name, matchedName: e.name, score: 1, basis: "country", reference: e.reference });
           }
-          let bestMatch = matchNames(s.name, e.name), bestName = e.name;
-          for (const alias of e.aliases ?? []) {
-            const m = matchNames(s.name, alias);
-            if (m.score > bestMatch.score) { bestMatch = m; bestName = alias; }
-          }
-          if (bestMatch.score < 0.7) continue;
+        }
+        const subjectTokens = nameTokens(s.name);
+        const subjectKeys = new Set(tokenKeys(subjectTokens));
+        const candidates = new Set<number>();
+        for (const k of subjectKeys) for (const i of byKey.get(k) ?? []) candidates.add(i);
+        for (const i of byKey.get("*") ?? []) candidates.add(i);
+        const bestByEntry = new Map<string, { m: ReturnType<typeof matchTokens>; name: string; entry: ListEntry }>();
+        for (const i of candidates) {
+          const v = variants[i]!;
+          const misses = v.keys.filter((k) => k !== "*" && !subjectKeys.has(k)).length;
+          if (misses > (v.keys.length >= 3 ? 1 : 0)) continue;
+          const m = matchTokens(subjectTokens, v.tokens);
+          const prev = bestByEntry.get(v.entry.id);
+          if (!prev || m.score > prev.m.score) bestByEntry.set(v.entry.id, { m, name: v.name, entry: v.entry });
+        }
+        for (const { m, name, entry: e } of bestByEntry.values()) {
+          if (m.score < 0.7) continue;
           const person = s.kind !== "business";
-          const dob = person && s.dateOfBirth && e.date_of_birth ? (s.dateOfBirth.slice(0, 10) === e.date_of_birth.slice(0, 10) ? "match" : "conflict") : "unknown";
+          const dob: Evidence = person && s.dateOfBirth && e.date_of_birth ? (s.dateOfBirth.slice(0, 10) === e.date_of_birth.slice(0, 10) ? "match" : "conflict") : "unknown";
+          // The list entry's country is the listed person's nationality; only the customer's NATIONALITY CODE is compared.
           const ec = country2(e.country);
-          const nationality = ec && countries.size ? (countries.has(ec) ? "match" : "conflict") : "unknown";
-          const strength = matchStrength(bestMatch, { category: e.category, dob, nationality, holdThreshold, reviewThreshold });
+          const nationality: Evidence = person && ec && nationalityCode ? (nationalityCode === ec ? "match" : "conflict") : "unknown";
+          const strength = matchStrength(m, { category: e.category, dob, nationality, holdThreshold, reviewThreshold, crossScriptReviewThreshold });
           if (!strength) continue;
-          matches.push({ entryId: e.id, listCode: e.list_code, category: e.category, subjectKind: s.kind, subjectName: s.name, entryName: e.name, matchedName: bestName,
-            score: bestMatch.score, basis: "name", reference: e.reference, strength, dob, nationality });
+          matches.push({ entryId: e.id, listCode: e.list_code, category: e.category, subjectKind: s.kind, subjectName: s.name, entryName: e.name, matchedName: name,
+            score: m.score, basis: "name", reference: e.reference, strength, dob, nationality,
+            severity: strength === "strong" ? "high" : e.category === "pep" ? "medium" : "low" });
         }
       }
       const strong = matches.filter((m) => m.strength === "strong");

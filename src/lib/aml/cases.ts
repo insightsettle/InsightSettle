@@ -5,24 +5,28 @@
  *   confirm_match  potential match confirmed: case escalated to the compliance officer, money stays on hold
  *   close          close with a reason (a confirmed match keeps its money hold)
  *   lift_hold      lift the money hold of a confirmed match (e.g. after the partner's decision); case unchanged
+ *   refund_only    a confirmed match: the BUYER's refund may go ahead; release and payout holds on the matched party stay
+ * Automatic release never pays a party with a confirmed match, even after lift_hold (database, migration 0051).
  * Insight never files reports itself: a prepared suspicious-activity report is for review by the compliance officer.
  */
 export const CASE_STATUSES = ["open", "under_review", "escalated", "closed"] as const;
 export type CaseStatus = (typeof CASE_STATUSES)[number];
-export const CASE_DECISIONS = ["discount", "confirm_match", "close", "lift_hold"] as const;
+export const CASE_DECISIONS = ["discount", "confirm_match", "close", "lift_hold", "refund_only"] as const;
 export type CaseDecision = (typeof CASE_DECISIONS)[number];
 
 export type CaseRow = {
   id: string; status: CaseStatus; origin: "screening" | "alert" | "manual"; holds_money: boolean;
   decision: string | null; proposed_decision: CaseDecision | null; proposed_by: string | null; proposal_version: number;
+  refund_allowed?: boolean;
 };
 
-export function allowedDecisions(c: Pick<CaseRow, "status" | "origin" | "holds_money" | "decision">): CaseDecision[] {
+export function allowedDecisions(c: Pick<CaseRow, "status" | "origin" | "holds_money" | "decision"> & { refund_allowed?: boolean }): CaseDecision[] {
   const out: CaseDecision[] = [];
   const screeningOpen = c.origin === "screening" && c.decision == null && c.status !== "closed";
   if (screeningOpen) out.push("discount", "confirm_match");
   if (c.status !== "closed") out.push("close");
   if (c.holds_money && c.decision === "confirmed_match") out.push("lift_hold");
+  if (c.holds_money && c.decision === "confirmed_match" && !c.refund_allowed) out.push("refund_only");
   return out;
 }
 
@@ -45,6 +49,7 @@ export function applyDecision(c: Pick<CaseRow, "status" | "holds_money" | "decis
     case "confirm_match": return { status: "escalated", holds_money: true, decision: "confirmed_match" };
     case "close": return { status: "closed", holds_money: c.decision === "confirmed_match" ? c.holds_money : false, decision: c.decision ?? "closed_no_action" };
     case "lift_hold": return { status: c.status, holds_money: false, decision: c.decision };
+    case "refund_only": return { status: c.status, holds_money: c.holds_money, decision: c.decision };
   }
 }
 
@@ -59,6 +64,7 @@ export const DECISION_LABELS: Record<CaseDecision, readonly [string, string]> = 
   confirm_match: ["Confirm match", "تأكيد التطابق"],
   close: ["Close with reason", "إغلاق مع السبب"],
   lift_hold: ["Lift money hold", "رفع إيقاف الأموال"],
+  refund_only: ["Allow the buyer's refund only (holds stay)", "السماح باسترداد المشتري فقط (يبقى الإيقاف)"],
 };
 export const STATUS_LABELS: Record<CaseStatus, readonly [string, string]> = {
   open: ["Open", "مفتوحة"], under_review: ["Under review", "قيد المراجعة"], escalated: ["Escalated", "مُصعَّدة"], closed: ["Closed", "مغلقة"],

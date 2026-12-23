@@ -51,6 +51,7 @@ describe("H3 calibration: holds on common Gulf names", () => {
       else if (out.connected && out.matches.some((m) => m.strength === "review")) reviews++;
     }
     expect(holds / customers.length).toBeLessThan(0.02);
+    expect(reviews / customers.length).toBeLessThan(0.3);
     console.info(`calibration (no DOB anywhere): holds ${holds}/1400 (${((100 * holds) / 1400).toFixed(2)}%), review-only ${reviews}/1400`);
   });
 
@@ -66,4 +67,26 @@ describe("H3 calibration: holds on common Gulf names", () => {
     const out = await localListProvider(entries).screen([{ userId: "u", kind: "person", name: "علي حسن صالح", country: "SA", dateOfBirth: DOB(0) }]);
     expect(out.connected && out.result).toBe("potential_match");
   });
+});
+
+describe("QA round 2 calibration matrix", () => {
+  const run = async (list: ListEntry[], subject: (i: number) => { country: string | null; nationality?: string | null; dateOfBirth?: string }) => {
+    const p = localListProvider(list); let holds = 0, reviews = 0;
+    for (const [i, name] of customers.entries()) {
+      const o = await p.screen([{ userId: `u${i}`, kind: "person", name, ...subject(i) }]);
+      if (o.connected && o.result === "potential_match") holds++;
+      else if (o.connected && o.matches.some((m) => m.strength === "review")) reviews++;
+    }
+    return { holds, reviews };
+  };
+  it("entries with nationality codes, customers resident in SA with a nationality code: holds stay below 2%", async () => {
+    const noDob = entries.map((x) => ({ ...x, date_of_birth: null, country: "SA" }));
+    const sameNat = await run(noDob, () => ({ country: "SA", nationality: "SA" }));
+    const residenceOnly = await run(noDob, () => ({ country: "SA" }));
+    expect(sameNat.holds / 1400).toBeLessThan(0.02);
+    // Residence never corroborates: only the one exact 3-token same-script name holds (as without any country).
+    expect(residenceOnly.holds).toBeLessThanOrEqual(1);
+    console.info(`calibration (entries SA, customers nationality SA, no DOB): holds ${sameNat.holds}/1400 (${((100 * sameNat.holds) / 1400).toFixed(2)}%), review ${sameNat.reviews}/1400 (${((100 * sameNat.reviews) / 1400).toFixed(1)}%)`);
+    console.info(`calibration (entries SA, customers resident SA only): holds ${residenceOnly.holds}/1400, review ${residenceOnly.reviews}/1400 (${((100 * residenceOnly.reviews) / 1400).toFixed(1)}%)`);
+  }, 60_000);
 });

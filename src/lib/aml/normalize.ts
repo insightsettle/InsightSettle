@@ -94,11 +94,7 @@ export function tokenSimilarity(a: string, b: string): number {
   return Math.min(skel, cap);
 }
 
-function best(from: string[], to: string[]): number[] {
-  return from.map((t) => Math.max(...to.map((u) => tokenSimilarity(t, u))));
-}
-
-export type NameMatch = { score: number; entryCoverage: number; entryTokens: number; crossScript: boolean };
+export type NameMatch = { score: number; entryCoverage: number; entryTokens: number; crossScript: boolean; ordered: boolean };
 
 /**
  * Compares a screened name with a list entry name. score: average of both token directions (an extra middle name lowers
@@ -106,9 +102,18 @@ export type NameMatch = { score: number; entryCoverage: number; entryTokens: num
  * token of the listed name must be present for a strong match).
  */
 export function matchNames(subject: string, entry: string): NameMatch {
-  const ts = nameTokens(subject), te = nameTokens(entry);
-  if (!ts.length || !te.length) return { score: 0, entryCoverage: 0, entryTokens: te.length, crossScript: false };
-  const se = best(ts, te), es = best(te, ts);
+  return matchTokens(nameTokens(subject), nameTokens(entry));
+}
+
+/** matchNames on already normalised tokens (the list provider tokenises each listed name once). */
+export function matchTokens(ts: string[], te: string[]): NameMatch {
+  if (!ts.length || !te.length) return { score: 0, entryCoverage: 0, entryTokens: te.length, crossScript: false, ordered: false };
+  const sim = te.map((t) => ts.map((u) => tokenSimilarity(t, u))); // sim[entry][subject], computed once
+  const es = sim.map((row) => Math.max(...row));
+  const se = ts.map((_, i) => Math.max(...sim.map((row) => row[i]!)));
+  // Same order: the screened tokens that best match the listed tokens appear in the same sequence ("Saad Ali" vs "Ali Saad" is not).
+  const positions = sim.map((row) => row.indexOf(Math.max(...row)));
+  const ordered = positions.every((p, i) => i === 0 || p > positions[i - 1]!);
   const avg = (x: number[]) => x.reduce((a, b) => a + b, 0) / x.length;
   const round = (n: number) => Math.round(Math.min(1, n) * 1000) / 1000;
   return {
@@ -116,6 +121,7 @@ export function matchNames(subject: string, entry: string): NameMatch {
     entryCoverage: round(Math.min(...es)),
     entryTokens: te.length,
     crossScript: hasArabic(ts.join("")) !== hasArabic(te.join("")),
+    ordered,
   };
 }
 

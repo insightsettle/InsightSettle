@@ -33,6 +33,7 @@ const currencies = ["SAR", "BHD", "KWD", "OMR", "AED", "QAR", "USD"] as const;
 export const rulesSchema = z.object({
   matchThreshold: z.number().min(0.7).max(1),
   holdThreshold: z.number().min(0.85).max(1),
+  crossScriptReviewThreshold: z.number().min(0.7).max(1),
   largeDealSar: z.number().positive().max(1e10),
   largeDealByCurrency: z.record(z.enum(currencies), z.number().positive().max(1e10)),
   velocityCount: z.number().int().min(2).max(1000),
@@ -58,6 +59,7 @@ export type AmlRules = z.infer<typeof rulesSchema>;
 export const DEFAULT_AML_RULES: AmlRules = {
   matchThreshold: 0.88,
   holdThreshold: 0.95,
+  crossScriptReviewThreshold: 0.8,
   largeDealSar: 375_000,
   largeDealByCurrency: {},
   velocityCount: 5, velocityHours: 24,

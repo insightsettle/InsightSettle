@@ -42,9 +42,10 @@ function must<T>(r: { data: T; error: any }): T {
  */
 export async function confirmNotInstalled(admin: Admin): Promise<boolean> {
   try {
-    const { data, error } = await admin.rpc("aml_installed");
-    if (error) return (error.code === "PGRST202" || error.code === "42883") && /aml_installed/.test(String(error.message ?? ""));
-    return data === false;
+    // 'all' | 'none' | 'partial' over every required AML table; only 'none' means "not installed". Partial fails closed.
+    const { data, error } = await admin.rpc("aml_install_state");
+    if (error) return (error.code === "PGRST202" || error.code === "42883") && /aml_install_state/.test(String(error.message ?? ""));
+    return data === "none";
   } catch {
     return false;
   }
@@ -71,13 +72,15 @@ export async function loadListEntries(admin: Admin): Promise<ListEntry[]> {
 /** Everything about a party that is screened. Beneficial-owner fields do not exist yet; the authorised person is screened. */
 export async function subjectsFor(admin: Admin, userId: string, kinds?: ScreeningSubject["kind"][]): Promise<ScreeningSubject[]> {
   const [p, b, pay] = await Promise.all([
-    admin.from("profiles").select("full_name, country, nationality, date_of_birth, account_type").eq("id", userId).maybeSingle(),
+    admin.from("profiles").select("full_name, country, nationality, nationality_code, date_of_birth, account_type").eq("id", userId).maybeSingle(),
     admin.from("business_profiles").select("legal_name, country, authorized_person").eq("user_id", userId).maybeSingle(),
     admin.from("payout_accounts").select("account_name, country").eq("user_id", userId).maybeSingle(),
   ]);
   const out: ScreeningSubject[] = [];
   const want = (k: ScreeningSubject["kind"]) => !kinds || kinds.includes(k);
-  if (p.data?.full_name && want("person")) out.push({ userId, kind: "person", name: p.data.full_name, country: p.data.country ?? null, nationality: p.data.nationality ?? null, dateOfBirth: p.data.date_of_birth ?? null });
+  // Nationality: the ISO code from the form (or a free-text value that already is a 2-letter code); never the residence.
+  const nationality = p.data?.nationality_code ?? (/^[A-Za-z]{2}$/.test(String(p.data?.nationality ?? "").trim()) ? String(p.data!.nationality).trim().toUpperCase() : null);
+  if (p.data?.full_name && want("person")) out.push({ userId, kind: "person", name: p.data.full_name, country: p.data.country ?? null, nationality, dateOfBirth: p.data.date_of_birth ?? null });
   if (b.data?.legal_name && want("business")) out.push({ userId, kind: "business", name: b.data.legal_name, country: b.data.country ?? null });
   if (b.data?.authorized_person && want("authorised_person")) out.push({ userId, kind: "authorised_person", name: b.data.authorized_person, country: b.data.country ?? null });
   if (pay.data?.account_name && want("payout_account")) out.push({ userId, kind: "payout_account", name: pay.data.account_name, country: pay.data.country ?? null });
@@ -87,9 +90,17 @@ export async function subjectsFor(admin: Admin, userId: string, kinds?: Screenin
 export type Trigger = "onboarding" | "identity_verification" | "business_verification" | "payout_verification" | "pre_funding" | "pre_release" | "rescreen" | "manual";
 export type ScreenResult = { result: "clear" | "potential_match"; screeningId: string; caseId: string | null; caseRef: string | null; flags: { pep: boolean; highRiskCountry: boolean } };
 
-export async function screenParty(admin: Admin, userId: string, trigger: Trigger, actorId: string | null, notify?: { notifyUsers: Function; staffUserIds: Function }): Promise<ScreenResult> {
-  const [{ rules }, entries, subjects] = await Promise.all([loadRules(admin), loadListEntries(admin), subjectsFor(admin, userId)]);
-  const outcome = await runScreening([localListProvider(entries, { threshold: rules.matchThreshold, holdThreshold: rules.holdThreshold }), externalVendorStub], subjects);
+/** Lists and rules loaded ONCE and indexed, then reused for every party of a job run or a money step. */
+export type ScreeningContext = { rules: AmlRules; entries: ListEntry[]; provider: ReturnType<typeof localListProvider> };
+export async function screeningContext(admin: Admin): Promise<ScreeningContext> {
+  const [{ rules }, entries] = await Promise.all([loadRules(admin), loadListEntries(admin)]);
+  return { rules, entries, provider: localListProvider(entries, { threshold: rules.matchThreshold, holdThreshold: rules.holdThreshold, crossScriptReviewThreshold: rules.crossScriptReviewThreshold }) };
+}
+
+export async function screenParty(admin: Admin, userId: string, trigger: Trigger, actorId: string | null, notify?: { notifyUsers: Function; staffUserIds: Function }, context?: ScreeningContext): Promise<ScreenResult> {
+  const [ctx, subjects] = await Promise.all([context ?? screeningContext(admin), subjectsFor(admin, userId)]);
+  const { rules, entries } = ctx;
+  const outcome = await runScreening([ctx.provider, externalVendorStub], subjects);
   // Matches two staff members already decided (discounted, or confirmed and then handled) are recorded but never re-raised:
   // keyed by list + listed name + screened name, so a list replace (new entry ids) or a lifted hold does not undo the decision.
   const decided = must(await admin.from("aml_screenings").select("matches").eq("subject_user_id", userId).in("disposition", ["discounted", "confirmed_match"]).limit(500)) as { matches: ScreeningMatch[] }[];
@@ -105,7 +116,7 @@ export async function screenParty(admin: Admin, userId: string, trigger: Trigger
   }).select("id")) as { id: string }[];
   let caseId: string | null = null, caseRef: string | null = null;
   if (strong.length) {
-    caseId = String(must(await admin.rpc("aml_open_screening_case", { _subject: userId, _screening: row!.id, _title: `Potential screening match (${strong[0]!.category}, ${trigger.replace(/_/g, " ")})` })));
+    caseId = String(must(await admin.rpc("aml_open_screening_case", { _subject: userId, _screening: row!.id, _title: `High: potential ${strong[0]!.category} match${strong.some((m) => m.dob === "match") ? " (same date of birth)" : ""}, ${trigger.replace(/_/g, " ")}` })));
     const c = must(await admin.from("aml_cases").select("ref").eq("id", caseId).maybeSingle()) as { ref: string } | null;
     caseRef = c?.ref ?? null;
     if (notify) {
@@ -143,10 +154,12 @@ export type GateResult = { ok: true; installed: boolean } | { ok: false; message
 export async function amlMoneyGate(admin: Admin, input: { userIds: (string | null | undefined)[]; step: "funding" | "release" | "payout"; screen?: string[]; screenIfNever?: string[]; actorId?: string | null; trigger?: Trigger }): Promise<GateResult> {
   try {
     const trigger: Trigger = input.trigger ?? (input.step === "funding" ? "pre_funding" : "pre_release");
-    for (const uid of new Set(input.screen ?? [])) await screenParty(admin, uid, trigger, input.actorId ?? null);
+    let ctx: ScreeningContext | undefined;
+    const context = async () => (ctx ??= await screeningContext(admin));
+    for (const uid of new Set(input.screen ?? [])) await screenParty(admin, uid, trigger, input.actorId ?? null, undefined, await context());
     for (const uid of new Set(input.screenIfNever ?? [])) {
       const prior = must(await admin.from("aml_screenings").select("id").eq("subject_user_id", uid).limit(1)) as unknown[];
-      if (!prior.length) await screenParty(admin, uid, trigger, input.actorId ?? null);
+      if (!prior.length) await screenParty(admin, uid, trigger, input.actorId ?? null, undefined, await context());
     }
     const held = await partiesOnHold(admin, input.userIds);
     return held.size ? { ok: false, message: MONEY_HOLD_MESSAGE } : { ok: true, installed: true };
@@ -189,7 +202,7 @@ async function sarRates(admin: Admin): Promise<Record<string, number>> {
 export async function rateAndStore(admin: Admin, userId: string, rules: AmlRules, screenedNow = false) {
   const since = new Date(Date.now() - 365 * 86_400_000).toISOString();
   const [p, b, screenings, cases, alerts, deals, prior, rates, lists] = await Promise.all([
-    admin.from("profiles").select("verification_status, account_type, country, nationality").eq("id", userId).maybeSingle(),
+    admin.from("profiles").select("verification_status, account_type, country, nationality, nationality_code").eq("id", userId).maybeSingle(),
     admin.from("business_profiles").select("verification_status, country").eq("user_id", userId).maybeSingle(),
     admin.from("aml_screenings").select("flags, result, disposition, created_at").eq("subject_user_id", userId).order("created_at", { ascending: false }).limit(20),
     admin.from("aml_cases").select("status, decision, holds_money, origin").eq("subject_user_id", userId),
@@ -201,7 +214,7 @@ export async function rateAndStore(admin: Admin, userId: string, rules: AmlRules
   ]);
   for (const r of [screenings, cases, alerts, prior, lists]) must(r as any);
   const hrc = new Set([...rules.highRiskCountries, ...((lists.data ?? []) as { country: string }[]).map((x) => x.country)]);
-  const countries = [p.data?.country, p.data?.nationality, b.data?.country].map((c) => String(c ?? "").toUpperCase());
+  const countries = [p.data?.country, p.data?.nationality_code, p.data?.nationality, b.data?.country].map((c) => String(c ?? "").toUpperCase());
   const latest = (screenings.data ?? [])[0] as { flags?: { pep?: boolean; highRiskCountry?: boolean } } | undefined;
   const rating = rateParty({
     kycStatus: p.data?.verification_status ?? null,
@@ -224,16 +237,20 @@ export async function rateAndStore(admin: Admin, userId: string, rules: AmlRules
 }
 
 /** Scheduled job: rescreen due parties, evaluate monitoring rules, refresh ratings of parties with new alerts. */
+/** Parties screened per 10-minute run: small enough for the Workers CPU limit (lists are loaded and indexed once). */
+export const RESCREEN_BATCH = 10;
+
 export async function runAmlJobs(admin: Admin, notify?: { notifyUsers: Function; staffUserIds: Function }, opts: { rescreenLimit?: number } = {}) {
   try {
     const { rules } = await loadRules(admin);
-    const due = must(await admin.rpc("aml_parties_due", { _limit: opts.rescreenLimit ?? 25 })) as { user_id: string }[];
+    const due = must(await admin.rpc("aml_parties_due", { _limit: opts.rescreenLimit ?? RESCREEN_BATCH })) as { user_id: string }[];
+    const ctx = due.length ? await screeningContext(admin) : undefined;
     let screened = 0, matches = 0;
     for (const { user_id } of due) {
       try {
         // Never screened before = onboarding screening; otherwise the periodic rescreen.
         const prior = must(await admin.from("aml_screenings").select("id").eq("subject_user_id", user_id).limit(1)) as unknown[];
-        const r = await screenParty(admin, user_id, prior.length ? "rescreen" : "onboarding", null, notify);
+        const r = await screenParty(admin, user_id, prior.length ? "rescreen" : "onboarding", null, notify, ctx);
         screened++; if (r.result === "potential_match") matches++;
       } catch (e) { if (e instanceof AmlNotInstalled) throw e; console.error("rescreen failed", user_id, e instanceof Error ? e.message : "error"); }
     }

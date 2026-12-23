@@ -183,7 +183,9 @@ describe("case four-eyes rules (mirror of the database step)", () => {
   it("available decisions follow the case state", () => {
     expect(allowedDecisions(c({}))).toEqual(["discount", "confirm_match", "close"]);
     expect(allowedDecisions(c({ origin: "alert", holds_money: false }))).toEqual(["close"]);
-    expect(allowedDecisions(c({ status: "escalated", decision: "confirmed_match" }))).toEqual(["close", "lift_hold"]);
+    expect(allowedDecisions(c({ status: "escalated", decision: "confirmed_match" }))).toEqual(["close", "lift_hold", "refund_only"]);
+    expect(allowedDecisions(c({ status: "escalated", decision: "confirmed_match", refund_allowed: true }))).toEqual(["close", "lift_hold"]);
+    expect(applyDecision(c({ status: "escalated", decision: "confirmed_match" }), "refund_only")).toEqual({ status: "escalated", holds_money: true, decision: "confirmed_match" });
   });
   it("propose, then only a different person approves the same version", () => {
     expect(caseDecisionStep({ actorId: "a", decision: "discount", c: c({}) }).kind).toBe("propose");
@@ -234,5 +236,53 @@ describe("record retention", () => {
     expect(underRetention(null)).toBe(true);
     expect(underRetention("2010-01-01T00:00:00Z", new Date("2026-12-20T00:00:00Z"))).toBe(false);
     expect(underRetention("2020-01-01T00:00:00Z", new Date("2026-12-20T00:00:00Z"))).toBe(true);
+  });
+});
+
+describe("QA round 2: matching", () => {
+  const e = (over: Partial<ListEntry>): ListEntry => ({ id: "x", list_code: "un", category: "sanctions", name: "Khalid Saad Al-Harbi", aliases: [], country: null, date_of_birth: null, reference: null, active: true, ...over });
+  const screen = async (entry: ListEntry, s: { name: string; country?: string | null; nationality?: string | null; dateOfBirth?: string }) => {
+    const o = await localListProvider([entry]).screen([{ userId: "u", kind: "person", country: null, ...s }]);
+    if (!o.connected) throw new Error("not connected");
+    return { result: o.result, m: o.matches[0] };
+  };
+
+  it("N1: residence is not nationality; a same-DOB sanctions match holds with high severity (QA repros)", async () => {
+    const a = await screen(e({ name: "Omar Hussein", country: "SY", date_of_birth: "1970-01-01" }), { name: "Omar Hussein", country: "SA", dateOfBirth: "1970-01-01" });
+    expect(a.result).toBe("potential_match");
+    expect(a.m).toMatchObject({ strength: "strong", severity: "high", dob: "match", nationality: "unknown" });
+    const b = await screen(e({ country: "YE", date_of_birth: "1965-03-12" }), { name: "Khalid Saad Al-Harbi", country: "AE", dateOfBirth: "1965-03-12" });
+    expect(b.result).toBe("potential_match");
+    // A DOB match outweighs even a different nationality code (dual nationality).
+    const c = await screen(e({ name: "Omar Hussein", country: "SY", date_of_birth: "1970-01-01" }), { name: "Omar Hussein", nationality: "SA", dateOfBirth: "1970-01-01" });
+    expect(c.result).toBe("potential_match");
+  });
+
+  it("N1: the nationality CODE corroborates a name-only match; a different code blocks the hold (alert only)", async () => {
+    expect((await screen(e({ name: "Omar Hussein", country: "SY" }), { name: "Omar Hussein", nationality: "SY", country: "SA" })).result).toBe("potential_match");
+    const diff = await screen(e({ name: "Omar Hussein", country: "SY" }), { name: "Omar Hussein", nationality: "EG", country: "SY" });
+    expect(diff.result).toBe("clear");
+    expect(diff.m?.strength).toBe("review");
+  });
+
+  it("N2: cross-script matches without a DOB create a review alert (QA repros)", async () => {
+    const zq = await screen(e({ name: "Zaid Qamar" }), { name: "زيد قمر" });
+    expect(zq).toMatchObject({ result: "clear", m: { strength: "review" } });
+    const kh = await screen(e({}), { name: "خالد سعد الحربي" });
+    expect(kh).toMatchObject({ result: "clear", m: { strength: "review" } });
+  });
+
+  it("L5: swapped name order is alert-only unless the DOB matches", async () => {
+    const swapped = await screen(e({ name: "Saad Khalid Al-Harbi" }), { name: "Khalid Saad Al-Harbi" });
+    expect(swapped).toMatchObject({ result: "clear", m: { strength: "review" } });
+    const withDob = await screen(e({ name: "Saad Khalid Al-Harbi", date_of_birth: "1965-03-12" }), { name: "Khalid Saad Al-Harbi", dateOfBirth: "1965-03-12" });
+    expect(withDob.result).toBe("potential_match");
+    expect(matchStrength({ score: 1, entryCoverage: 1, entryTokens: 3, crossScript: false, ordered: false }, { category: "sanctions", dob: "unknown", nationality: "unknown", holdThreshold: 0.95, reviewThreshold: 0.88 })).toBe("review");
+  });
+
+  it("N6: the pre-filter keeps true matches and drops unrelated names", async () => {
+    const entries = [e({ id: "a", name: "Zaid Qamar", aliases: ["Zayd Kamar"] }), e({ id: "b", name: "Layla Nour" })];
+    const o = await localListProvider(entries).screen([{ userId: "u", kind: "person", name: "Zayd Qamar", country: null }]);
+    expect(o.connected && o.matches.map((m) => m.entryId)).toEqual(["a"]);
   });
 });

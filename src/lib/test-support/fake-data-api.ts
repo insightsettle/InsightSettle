@@ -82,7 +82,10 @@ export function amlTables(extra: Record<string, Row[]> = {}) {
       const s = t["aml_screenings"]!.find((x) => x["id"] === a._screening); if (s) s["case_id"] = c["id"];
       return c["id"];
     },
-    aml_installed: (_a: unknown, t: Record<string, Row[]>) => ["aml_list_entries", "aml_screenings", "aml_cases", "aml_alerts", "aml_case_notes", "party_risk_ratings"].every((n) => n in t),
+    aml_install_state: (_a: unknown, t: Record<string, Row[]>) => {
+      const n = ["aml_list_entries", "aml_screenings", "aml_cases", "aml_alerts", "aml_case_notes", "party_risk_ratings"].filter((x) => x in t).length;
+      return n === 6 ? "all" : n === 0 ? "none" : "partial";
+    },
     aml_parties_due: (a: { _limit: number }, t: Record<string, Row[]>) =>
       t["profiles"]!.filter((p) => p["full_name"] && !t["party_risk_ratings"]!.some((r) => r["user_id"] === p["id"] && r["next_rescreen_at"] > new Date().toISOString())).slice(0, a._limit).map((p) => ({ user_id: p["id"] })),
   };
