@@ -160,8 +160,8 @@ export const getDealPricing = createServerFn({ method: "GET" })
     const { data: deal } = await admin.from("deals").select("*").eq("id", data.dealId).maybeSingle();
     if (!deal) throw new Error("Deal not found.");
     if (deal.buyer_id !== context.userId && deal.seller_id !== context.userId) {
-      const { isStaffUser } = await import("@/lib/staff-auth.server");
-      if (!(await isStaffUser(context))) throw new Error("You are not a party to this deal.");
+      const { isStaffWithMfa } = await import("@/lib/staff-auth.server");
+      if (!(await isStaffWithMfa(context))) throw new Error("You are not a party to this deal.");
     }
     const { ledgerPreview, priceDeal } = await import("@/lib/pricing.server");
     const { data: fund } = await admin

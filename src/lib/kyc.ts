@@ -48,10 +48,14 @@ export async function uploadKycDocument(file: File, docType: string) {
   if (error) throw error;
 }
 
+/**
+ * Withdraws an unreviewed upload. The record row goes first: if the database refuses (reviewed documents are retained,
+ * migration 0052), the file is kept, so retained evidence is never removed by a failed withdrawal.
+ */
 export async function deleteKycDocument(doc: KycDocument) {
-  await supabase.storage.from("kyc-documents").remove([doc.file_path]);
   const { error } = await supabase.from("kyc_documents").delete().eq("id", doc.id);
   if (error) throw error;
+  await supabase.storage.from("kyc-documents").remove([doc.file_path]);
 }
 
 export async function kycDocumentUrl(path: string) {
@@ -62,30 +66,4 @@ export async function kycDocumentUrl(path: string) {
   return data.signedUrl;
 }
 
-/** Staff view: every submitted document. */
-export async function listAllKycDocuments() {
-  const { data, error } = await supabase
-    .from("kyc_documents")
-    .select("*")
-    .order("created_at", { ascending: false });
-  if (error) throw error;
-  return (data ?? []) as KycDocument[];
-}
-
-export async function reviewKycDocument(input: {
-  id: string;
-  status: "approved" | "rejected";
-  note: string;
-}) {
-  const { data: auth } = await supabase.auth.getUser();
-  const { error } = await supabase
-    .from("kyc_documents")
-    .update({
-      status: input.status,
-      review_note: input.note || null,
-      reviewed_by: auth.user?.id ?? null,
-      reviewed_at: new Date().toISOString(),
-    })
-    .eq("id", input.id);
-  if (error) throw error;
-}
+// Staff review moved to src/lib/kyc-review.functions.ts (server functions behind the staff guard).

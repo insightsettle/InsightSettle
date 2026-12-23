@@ -2,6 +2,7 @@ import type { ComponentType } from 'react'
 import { template as auctionOffer } from './auction-offer'
 import { template as dealInvitation } from './deal-invitation'
 import { template as contactRequest } from './contact-request'
+import { template as securityNotice } from './security-notice'
 
 export interface TemplateEntry {
   component: ComponentType<any>
@@ -24,6 +25,7 @@ export const TEMPLATES: Record<string, TemplateEntry> = {
   'contact-request': contactRequest,
   'deal-invitation': dealInvitation,
   'auction-offer': auctionOffer,
+  'security-notice': securityNotice,
   // Add templates here as they are created, e.g.:
   // 'welcome': welcomeTemplate,
 }

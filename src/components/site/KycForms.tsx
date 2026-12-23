@@ -7,6 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
 import { gccCountries } from "@/lib/deals";
+import { countryName, countryOptions } from "@/lib/countries";
+import { useLocale } from "@/lib/locale";
 
 const db = supabase as any;
 const sel = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
@@ -35,6 +37,7 @@ function Field({ id, label, children }: { id: string; label: string; children: R
 
 export function PersonalDetailsCard() {
   const uid = useUid();
+  const { locale } = useLocale();
   const qc = useQueryClient();
   const q = useQuery({
     queryKey: ["kyc-profile", uid],
@@ -49,6 +52,7 @@ export function PersonalDetailsCard() {
         full_name: q.data.full_name ?? "",
         phone: q.data.phone ?? "",
         nationality: q.data.nationality ?? "",
+        nationality_code: q.data.nationality_code ?? (/^[A-Za-z]{2}$/.test(String(q.data.nationality ?? "").trim()) ? String(q.data.nationality).trim().toUpperCase() : ""),
         date_of_birth: q.data.date_of_birth ?? "",
         id_type: q.data.id_type ?? "national_id",
         id_number: q.data.id_number ?? "",
@@ -66,7 +70,13 @@ export function PersonalDetailsCard() {
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <Field id="fn" label="Full name (as on ID)"><Input id="fn" value={f["full_name"] ?? ""} onChange={set("full_name")} /></Field>
           <Field id="ph" label="Mobile (+966…)"><Input id="ph" dir="ltr" value={f["phone"] ?? ""} onChange={set("phone")} /></Field>
-          <Field id="nat" label="Nationality"><Input id="nat" value={f["nationality"] ?? ""} onChange={set("nationality")} /></Field>
+          <Field id="nat" label="Nationality">
+            {/* An ISO country code (screening compares it with list entries); residence is asked separately below. */}
+            <select id="nat" className={sel} value={f["nationality_code"] ?? ""} onChange={(e) => setF({ ...f, nationality_code: e.target.value, nationality: e.target.value ? countryName(e.target.value, "en") : "" })}>
+              <option value="">{locale === "ar" ? "اختر الجنسية" : "Choose nationality"}</option>
+              {countryOptions(locale).map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
+            </select>
+          </Field>
           <Field id="dob" label="Date of birth"><Input id="dob" type="date" value={f["date_of_birth"] ?? ""} onChange={set("date_of_birth")} /></Field>
           <Field id="idt" label="ID type">
             <select id="idt" className={sel} value={f["id_type"] ?? "national_id"} onChange={set("id_type")}>
@@ -97,7 +107,7 @@ export function PersonalDetailsCard() {
           onClick={async () => {
             const phoneOk = !f["phone"] || /^\+9(66|71|73|74|65|68)\d{7,9}$/.test((f["phone"] ?? "").replace(/\s+/g, ""));
             if (!phoneOk) return setMsg("Enter a GCC mobile number starting with +966, +971, +973, +974, +965 or +968.");
-            const { error } = await db.from("profiles").update({ ...f, date_of_birth: f["date_of_birth"] || null }).eq("id", uid);
+            const { error } = await db.from("profiles").update({ ...f, date_of_birth: f["date_of_birth"] || null, nationality_code: f["nationality_code"] || null }).eq("id", uid);
             setMsg(error ? error.message : "Saved.");
             qc.invalidateQueries({ queryKey: ["kyc-profile"] });
             qc.invalidateQueries({ queryKey: ["account-steps"] });

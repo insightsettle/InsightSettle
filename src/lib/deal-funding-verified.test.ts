@@ -53,6 +53,9 @@ function setup(quoteExpiresAt: string, existing: { id: string; status: string; f
     : name.endsWith('deal-rules.server') ? { fundingGuard: async () => null }
     : name.endsWith('settlement.server') ? settlement
     : name.endsWith('moyasar.server') ? { externalCheckoutFor: async () => ({ required: false, blocked: false }) }
+    // New gates (two-step step-up, AML money hold): pass here; they have their own tests (mfa.test.ts, aml-gates.test.ts).
+    : name.endsWith('mfa.server') ? { customerMoneyStepUp: async () => null }
+    : name.endsWith('aml.server') ? { amlMoneyGate: async () => ({ ok: true, installed: true }) }
     : {};
   const src = transpileModule(readFileSync(new URL('./deal-funding.server.ts', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/\bimport\(/g, 'importDependency('), { compilerOptions: { module: ModuleKind.CommonJS } }).outputText;
   const mod: any = {};

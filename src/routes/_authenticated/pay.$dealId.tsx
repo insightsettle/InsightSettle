@@ -122,7 +122,8 @@ function CheckoutPage() {
   const sessionData = session.data;
   const cardSession = sessionData && sessionData.mode === "card_form" && quote && !expired && !quoteLoading ? (sessionData as CardSession) : null;
   const cardRoute = session.data?.mode === "card_form";
-  const unavailable = session.data?.mode === "unavailable";
+  const unavailable = session.data?.mode === "unavailable" || session.data?.mode === "paused";
+  const pausedMessage = session.data?.mode === "paused" ? session.data.message : null;
   const simulated = !cardRoute;
   const money = (n: number, c: string) => formatMoney(n, c);
   const mmss = useMemo(() => `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}`, [secondsLeft]);
@@ -210,7 +211,8 @@ function CheckoutPage() {
           </div>
 
           {cardRoute ? (cardSession ? <ProviderCardForm session={cardSession} /> : null) : <SecureFields method={method} simulated={simulated} />}
-          {unavailable && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{text("This payment method is temporarily unavailable. Choose another method or contact Insight support.", "طريقة الدفع هذه غير متاحة مؤقتاً. اختر طريقة أخرى أو تواصل مع دعم إنسايت.")}</p>}
+          {pausedMessage && <p role="alert" className="rounded-xl border border-warning/30 bg-warning/5 px-3 py-2 text-sm text-warning">{pausedMessage}</p>}
+          {unavailable && !pausedMessage && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{text("This payment method is temporarily unavailable. Choose another method or contact Insight support.", "طريقة الدفع هذه غير متاحة مؤقتاً. اختر طريقة أخرى أو تواصل مع دعم إنسايت.")}</p>}
 
           {quoteError && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive animate-in fade-in">{quoteError}</p>}
           {pay.isError && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive animate-in fade-in">{(pay.error as Error).message}</p>}

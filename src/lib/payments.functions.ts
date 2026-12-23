@@ -114,6 +114,20 @@ export const requestFundsRelease = createServerFn({ method: "POST" })
     if (await cancellationBlocksRelease(admin, deal.id))
       return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: RELEASE_PAUSED_MESSAGE };
 
+    // Two-step step-up (customer extra protection, or the release-amount setting when it is turned on).
+    {
+      const { data: rate } = await admin.from("fx_rates").select("provider_rate").eq("code", deal.currency).maybeSingle();
+      const { customerMoneyStepUp } = await import("./mfa.server");
+      const stepUp = await customerMoneyStepUp(admin, context, "release", Number(deal.amount) * Number(rate?.provider_rate ?? 0));
+      if (stepUp) return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: stepUp };
+    }
+    // AML: both parties are screened again before a release; a potential match holds the money step.
+    {
+      const { amlMoneyGate } = await import("./aml.server");
+      const gate = await amlMoneyGate(admin, { userIds: [deal.buyer_id, deal.seller_id], step: "release", screen: [deal.buyer_id, deal.seller_id].filter(Boolean), actorId: context.userId });
+      if (!gate.ok) return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: gate.message };
+    }
+
     if (deal.deal_type === 'auction') {
       const { createAuctionRelease } = await import('./auction-settlement.server');
       const { data: inspection } = await admin.from('deals').select('status,frozen,auto_release_at').eq('id', deal.id).single();

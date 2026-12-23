@@ -44,13 +44,15 @@ export const Route = createFileRoute("/api/deal-risk")({
           const authed = createClient(supabaseUrl, serviceKey, {
             auth: { persistSession: false },
           });
-          const { data: userData, error: userError } = await authed.auth.getUser(token);
-          if (userError || !userData.user)
+          // getClaims verifies the JWT and gives the assurance level (aal) needed by the staff two-step rule.
+          const { data: claimData, error: claimError } = await authed.auth.getClaims(token);
+          const userId = claimData?.claims?.sub;
+          if (claimError || !userId)
             return Response.json({ error: "Sign in required." }, { status: 401 });
-          const { isStaffUser } = await import("@/lib/staff-auth.server");
-          const isStaff = await isStaffUser({ supabase: authed, userId: userData.user.id });
+          const { isStaffWithMfa } = await import("@/lib/staff-auth.server");
+          const isStaff = await isStaffWithMfa({ supabase: authed, userId, claims: claimData.claims });
           if (!isStaff)
-            return Response.json({ error: "Insight staff only." }, { status: 403 });
+            return Response.json({ error: "Insight staff only, with two-step verification." }, { status: 403 });
 
           const parsed = inputSchema.safeParse(await request.json());
           if (!parsed.success)

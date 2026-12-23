@@ -267,6 +267,34 @@
       "when": 1798021155255,
       "tag": "0037_0049_apply_pending_noop",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798021776501,
+      "tag": "0038_0050_mfa_reset_and_compliance_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1798022133946,
+      "tag": "0039_0051_aml_screening_monitoring_cases",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798022134522,
+      "tag": "0040_0052_record_retention_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1798025666974,
+      "tag": "0041_0053_staff_aal2_rls",
+      "breakpoints": true
     }
   ]
 }
