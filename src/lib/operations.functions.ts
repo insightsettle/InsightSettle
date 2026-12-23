@@ -311,30 +311,11 @@ export const cancelDeal = createServerFn({ method: "POST" })
       throw new Error("The item has shipped, so the deal can no longer be cancelled. Open a dispute instead.");
 
     if (deal.status === "pending_funding") {
-      const { data: paid } = await db
-        .from("deal_transactions")
-        .select("id, amount, currency")
-        .eq("deal_id", deal.id)
-        .eq("kind", "funding")
-        .in("status", ["processing", "succeeded"])
-        .maybeSingle();
-      await db.from("deals").update({ status: "cancelled", cancelled_at: new Date().toISOString() }).eq("id", deal.id);
-      let refundId: string | null = null;
-      if (paid) {
-        const { data: created } = await db.from("deal_transactions").insert({
-          deal_id: deal.id,
-          kind: "refund",
-          amount: paid.amount,
-          currency: paid.currency,
-          status: "processing",
-          provider: "manual",
-          original_transaction_id: paid.id,
-          idempotency_key: `${deal.ref}-REFUND-CANCEL`,
-          note: "Full refund after cancellation",
-          created_by: context.userId,
-        }).select("id").maybeSingle();
-        refundId = created?.id ?? null;
-      }
+      // F-11: one locked database call re-checks the status and any payment in progress before cancelling.
+      const { cancelUnfundedDeal } = await import("@/lib/money-guards.server");
+      const { refundId } = await cancelUnfundedDeal(db, {
+        dealId: deal.id, ref: deal.ref, actorId: context.userId, staff: false, note: "Full refund after cancellation",
+      });
       await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Deal cancelled", note: data.reason });
       await notify.notifyDealParties(db, deal.id, { title: `Deal ${deal.ref} was cancelled`, body: data.reason, kind: "deal" });
       if (refundId) await simConfirm(db, notify, [refundId]);
@@ -453,7 +434,9 @@ export const staffAction = createServerFn({ method: "POST" })
       if (deal.status !== "pending_funding") throw new Error("Staff can cancel only a deal that is still waiting for funding.");
       const { data: money } = await db.from("deal_transactions").select("id").eq("deal_id", deal.id).in("status", ["pending", "processing", "succeeded"]).limit(1);
       if (money?.length) throw new Error("This deal has a recorded payment. A funded deal is cancelled with a refund through the cancellation review (two staff approvals) after a party asks to cancel, or through a dispute decision.");
-      await db.from("deals").update({ status: "cancelled", cancelled_at: new Date().toISOString() }).eq("id", deal.id);
+      // F-11: the same check again under the deal row lock, then a status-guarded update.
+      const { cancelUnfundedDeal } = await import("@/lib/money-guards.server");
+      await cancelUnfundedDeal(db, { dealId: deal.id, ref: deal.ref, actorId: context.userId, staff: true, note: data.note });
       await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Deal cancelled by Insight (no money moved)", note: data.note });
       await log("deals", deal.id, { status: "cancelled", note: data.note });
       await notify.notifyDealParties(db, deal.id, { title: `Deal ${deal.ref} was cancelled`, body: data.note, kind: "deal" });

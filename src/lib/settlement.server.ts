@@ -147,11 +147,9 @@ async function writeLedgerAndInvoice(admin: any, tx: any, ref: string) {
       { account: tx.kind === "release" ? "supplier_payable" : "buyer_refund_payable", debit: 0, credit: amt, currency: tx.currency },
     ];
   }
-  await admin.from("ledger_entries").insert(
-    rows
-      .filter((r) => r.debit !== 0 || r.credit !== 0)
-      .map((r) => ({ ...r, deal_id: tx.deal_id, transaction_id: tx.id, reference: ref })),
-  );
+  // F-02: one posting per transaction; a repeated settlement never credits the ledger twice.
+  const { postLedgerOnce } = await import("@/lib/money-guards.server");
+  await postLedgerOnce(admin, rows.map((r) => ({ ...r, deal_id: tx.deal_id, transaction_id: tx.id, reference: ref })));
 }
 
 export const SIMULATED_CONFIRMATION = "Confirmed by the payment provider (simulated)";
@@ -214,6 +212,11 @@ export async function settleTransactionCore(admin: any, notify: any, data: Settl
     .eq("id", tx.deal_id)
     .maybeSingle();
 
+  // F-11: a payment confirmed on a deal that was cancelled (or otherwise closed) meanwhile must not reopen the deal.
+  // The money is recorded (ledger below) and Insight is asked to review the refund; the deal status stays as it is.
+  const { CLOSED_FOR_FUNDING } = await import("@/lib/money-guards.server");
+  const fundingOnClosedDeal = data.outcome === "succeeded" && tx.kind === "funding" && !!deal && CLOSED_FOR_FUNDING.includes(deal.status);
+
   const ref = data.providerRef ?? tx.id;
   let newStatus: string | null = null;
   let milestoneHandled = false;
@@ -233,6 +236,20 @@ export async function settleTransactionCore(admin: any, notify: any, data: Settl
   }
   // A staff decision may already have set the final outcome (e.g. a partial refund); do not overwrite it.
   const finalStatuses = ["released", "refunded", "partially_refunded"];
+  if (fundingOnClosedDeal && deal) {
+    await writeLedgerAndInvoice(admin, tx, ref);
+    await admin.from("deal_events").insert({
+      deal_id: tx.deal_id, actor_id: null,
+      title: "Payment confirmed after the deal was closed — refund review needed",
+      note: `Deal status ${deal.status}; the payment was recorded and must be refunded through Insight's review.`,
+    });
+    await notify.notifyUsers(admin, {
+      dealId: tx.deal_id, title: `Refund review needed — ${deal.ref}`, kind: "payment",
+      body: `A payment was confirmed on a deal that is ${deal.status}. Review and refund it.`,
+      recipients: await notify.staffUserIds(admin),
+    });
+    return { ok: true, status: data.outcome, dealStatus: deal.status as string | null };
+  }
   if (newStatus === "held" && deal) {
     const { markMilestonesFunded } = await import("@/lib/milestones.server");
     if (await markMilestonesFunded(admin, deal.id)) {
@@ -241,13 +258,16 @@ export async function settleTransactionCore(admin: any, notify: any, data: Settl
     }
   }
   if (!auctionDeal && newStatus && newStatus !== "in_progress" && deal && !(tx.kind !== "funding" && finalStatuses.includes(deal.status))) {
-    await admin
+    let update = admin
       .from("deals")
       .update({
         status: newStatus,
         ...(newStatus === "released" ? { released_at: new Date().toISOString() } : {}),
       })
       .eq("id", deal.id);
+    // F-11: a funding confirmation never reopens a deal that was closed after it was read above.
+    if (tx.kind === "funding") update = update.in("status", ["pending_funding", "held"]);
+    await update;
   }
   if (!auctionDeal && newStatus && newStatus !== "in_progress" && deal) {
     await writeLedgerAndInvoice(admin, tx, ref);

@@ -267,6 +267,13 @@
       "when": 1798021155255,
       "tag": "0037_0049_apply_pending_noop",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798024057157,
+      "tag": "0038_sec_money_races",
+      "breakpoints": true
     }
   ]
 }

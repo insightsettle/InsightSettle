@@ -218,6 +218,7 @@ const fileCategories = [
   ["product_image", "Product image"],
   ["specification", "Product specification"],
   ["shipping_document", "Shipping document"],
+  ["delivery_proof", "Proof of delivery"],
   ["other", "Other document"],
 ] as const;
 

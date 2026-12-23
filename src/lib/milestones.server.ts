@@ -90,7 +90,8 @@ export async function settleMilestoneTx(admin: any, tx: any, ref: string) {
     const { fundingLedger } = await import("@/lib/fees");
     const { issueFundingInvoice } = await import("@/lib/settlement.server");
     rows = fundingLedger(mb, payIn);
-    await admin.from("ledger_entries").insert(rows.filter((r) => r.debit || r.credit).map((r) => ({ ...r, deal_id: tx.deal_id, transaction_id: tx.id, reference: ref })));
+    const { postLedgerOnce } = await import("@/lib/money-guards.server");
+    await postLedgerOnce(admin, rows.map((r) => ({ ...r, deal_id: tx.deal_id, transaction_id: tx.id, reference: ref })));
     await issueFundingInvoice(admin, tx.deal_id, tx.milestone_id, mb, payIn);
     await admin.from("deal_milestones").update({ status: "funded", funded_at: now }).eq("id", tx.milestone_id).eq("status", "pending");
     await admin.from("deals").update({ status: "in_progress" }).eq("id", tx.deal_id).eq("status", "pending_funding");
@@ -113,7 +114,8 @@ export async function settleMilestoneTx(admin: any, tx: any, ref: string) {
     const { data: m } = await admin.from("deal_milestones").select("status").eq("id", tx.milestone_id).single();
     if (m.status !== "released") await admin.from("deal_milestones").update({ status: "refunded", auto_release_at: null }).eq("id", tx.milestone_id);
   } else return false;
-  await admin.from("ledger_entries").insert(rows.filter((r) => r.debit || r.credit).map((r) => ({ ...r, deal_id: tx.deal_id, transaction_id: tx.id, reference: ref })));
+  const { postLedgerOnce } = await import("@/lib/money-guards.server");
+  await postLedgerOnce(admin, rows.map((r) => ({ ...r, deal_id: tx.deal_id, transaction_id: tx.id, reference: ref })));
   if (tx.release_part !== "retention") await refreshAggregate(admin, tx.deal_id);
   return true;
 }
