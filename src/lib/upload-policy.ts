@@ -1,6 +1,6 @@
 /**
  * Deal file upload rules (security review F-17, QA M2). Browser-safe. The storage bucket enforces the same type list and
- * a 100 MB ceiling on the server (migration 0039); a bucket has a single size limit, so the 10 MB limit for documents
+ * a 100 MB ceiling on the server (migration 0055); a bucket has a single size limit, so the 10 MB limit for documents
  * and images is applied here.
  */
 export const DEAL_FILE_VIDEO_TYPES = ["video/mp4", "video/quicktime", "video/webm"] as const;
