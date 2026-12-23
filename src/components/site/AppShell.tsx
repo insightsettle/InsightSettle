@@ -83,7 +83,7 @@ export function AppShell({ children, navigation, title, staff = false, mobileNav
         </SheetContent>
       </Sheet>
       <div className="app-column min-w-0 lg:ms-[264px]">
-        <div data-no-localize className="flex items-center justify-center gap-2 bg-brand-strong px-4 py-2 text-center text-xs text-white"><span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-brand-mint" />{text("Demo: the payment provider is simulated and no real money moves.", "نسخة تجريبية: مزوّد الدفع محاكى ولا تتحرك أموال حقيقية.")}</div>
+        <div data-no-localize className="flex items-center justify-center gap-2 bg-brand-strong px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] text-center text-xs text-white"><span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-brand-mint" />{text("Demo: the payment provider is simulated and no real money moves.", "نسخة تجريبية: مزوّد الدفع محاكى ولا تتحرك أموال حقيقية.")}</div>
         <SiteNotice />
         <header data-no-localize className="app-topbar flex h-[68px] items-center gap-3 border-b border-border bg-card px-4 lg:px-8">
           <Button variant="ghost" size="icon" className="shrink-0 lg:hidden" onClick={() => setOpen(true)} aria-label={text("Open navigation")}><Menu /></Button>
@@ -95,7 +95,7 @@ export function AppShell({ children, navigation, title, staff = false, mobileNav
             <div className="hidden max-w-36 sm:block"><p className="truncate text-xs font-medium" data-no-localize>{name}</p><p className="text-xs text-muted-foreground">{text(staff ? "Staff console" : "Customer view")}</p></div>
           </div>
         </header>
-        <main key={pathname} className={`app-content min-w-0 p-4 animate-in fade-in duration-300 lg:p-8 ${mobileNav ? "pb-32 lg:pb-8" : ""}`}>{signOutError && <p data-no-localize role="alert" className="mb-4 text-sm text-destructive">{signOutError}</p>}<InAppShell.Provider value={true}>{children}</InAppShell.Provider></main>
+        <main key={pathname} className={`app-content min-w-0 p-4 animate-in fade-in duration-300 lg:p-8 ${mobileNav ? "pb-[calc(8rem+env(safe-area-inset-bottom))] lg:pb-8" : ""}`}>{signOutError && <p data-no-localize role="alert" className="mb-4 text-sm text-destructive">{signOutError}</p>}<InAppShell.Provider value={true}>{children}</InAppShell.Provider></main>
         {!staff && mobileNav}
       </div>
     </div>

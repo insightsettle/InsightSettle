@@ -59,7 +59,7 @@ export function ClientShell({ children }: { children: ReactNode }) {
     </Link>
   );
   const mobileNav = onDealPage ? undefined : (
-    <nav data-no-localize aria-label={text("Main", "الرئيسية")} className="fixed inset-x-3 bottom-3 z-40 grid grid-cols-5 items-center gap-1 rounded-3xl border border-border bg-card/95 p-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] shadow-[0_20px_40px_-20px_rgb(12_42_34/0.45)] backdrop-blur lg:hidden">
+    <nav data-no-localize aria-label={text("Main", "الرئيسية")} className="fixed inset-x-[max(0.75rem,env(safe-area-inset-left))] bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 grid grid-cols-5 items-center gap-1 rounded-3xl border border-border bg-card/95 p-1.5 shadow-[0_20px_40px_-20px_rgb(12_42_34/0.45)] backdrop-blur lg:hidden">
       {tab("/dashboard", ["Home", "الرئيسية"], Home, pathname === "/dashboard" && hash !== "saved-deals", actionCount)}
       {tab("/dashboard", ["Deals", "الصفقات"], Handshake, onDeals, undefined, "saved-deals")}
       <Link to="/deals/new" aria-label={text("New deal", "صفقة جديدة")} className="gradient-brand mx-auto -mt-7 grid size-14 place-items-center rounded-full text-white shadow-[0_14px_28px_-12px_rgb(19_128_101/0.9)] ring-4 ring-background"><Plus className="size-6" strokeWidth={2.4} /></Link>

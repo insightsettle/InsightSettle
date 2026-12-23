@@ -372,3 +372,44 @@ export const OPEN_EVENT = "insight:install-app-open";
 export function openInstallInstructions() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(OPEN_EVENT));
 }
+
+/* ----------------------------------------------------------- links in the installed app ----------------------------------------------------- */
+
+/** A link to another site (http/https, different origin) leaves the installed app's scope. */
+export function isExternalHttpLink(href: string, currentOrigin: string) {
+  try {
+    const url = new URL(href, currentOrigin);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.origin !== currentOrigin;
+  } catch {
+    return false;
+  }
+}
+
+let handlingLinks = false;
+/**
+ * In the installed app only: a plain click on a link to another site (e.g. a link inside AI-written dispute text)
+ * opens in the browser instead of replacing the app window. Links that already set a target, downloads, mailto/tel,
+ * same-site links and anything another handler already took care of are left alone. Payment-provider redirects are
+ * not link clicks and are not affected.
+ */
+export function startStandaloneLinkHandling() {
+  if (handlingLinks || typeof document === "undefined") return;
+  handlingLinks = true;
+  document.addEventListener("click", (event) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    const anchor = (event.target as Element | null)?.closest?.("a[href]");
+    if (!(anchor instanceof HTMLAnchorElement)) return;
+    if ((anchor.target && anchor.target !== "_self") || anchor.hasAttribute("download")) return;
+    if (!currentStandalone() || !isExternalHttpLink(anchor.href, window.location.origin)) return;
+    event.preventDefault();
+    window.open(anchor.href, "_blank", "noopener,noreferrer");
+  });
+}

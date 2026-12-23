@@ -16,7 +16,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { LanguageToggle } from "@/components/site/LanguageToggle";
 import { LocaleProvider, useLocale } from "@/lib/locale";
 import { Toaster } from "@/components/ui/sonner";
-import { startInstallCapture } from "@/lib/install-app";
+import { startInstallCapture, startStandaloneLinkHandling } from "@/lib/install-app";
 
 function NotFoundComponent() {
   const { text } = useLocale();
@@ -154,7 +154,11 @@ function RootComponent() {
   const router = useRouter();
 
   // Chrome (Android) fires beforeinstallprompt once per page load, possibly before the signed-in app mounts.
-  useEffect(() => { startInstallCapture(); }, []);
+  // In the installed home-screen app, links to other sites open in the browser instead of replacing the app.
+  useEffect(() => {
+    startInstallCapture();
+    startStandaloneLinkHandling();
+  }, []);
 
   useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((event) => {
