@@ -8,7 +8,7 @@ import { useLocale } from "@/lib/locale";
 export function AuthShell({ children }: { children: ReactNode }) {
   const { direction, text } = useLocale();
   return (
-    <main dir={direction} data-no-localize className="min-h-screen bg-background px-5 pb-10 pt-6 sm:pt-10">
+    <main dir={direction} data-no-localize className="min-h-screen bg-background px-5 pb-[max(2.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] sm:pt-10">
       <header className="mx-auto grid max-w-md grid-cols-[minmax(0,1fr)_auto] items-center gap-4">
         <Link to="/" aria-label={text("Insight home", "الرئيسية — إنسايت")} className="w-fit"><BrandLogo className="h-16 w-auto" /></Link>
         <LanguageToggle />

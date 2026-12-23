@@ -20,7 +20,7 @@ export const InAppShell = createContext(false);
 
 export const shellNavClass = "group/nav relative flex h-10 items-center gap-2.5 rounded-lg px-3 text-sm text-muted-foreground transition-all duration-200 hover:bg-secondary hover:text-primary active:scale-[0.98] [&>svg]:transition-transform [&>svg]:duration-200 hover:[&>svg]:scale-110 before:absolute before:inset-y-2 before:start-0 before:w-[3px] before:scale-y-0 before:rounded-full before:bg-primary before:transition-transform before:duration-300 data-[status=active]:bg-accent data-[status=active]:text-primary data-[status=active]:font-medium data-[status=active]:before:scale-y-100";
 
-export function AppShell({ children, navigation, title, staff = false, mobileNav }: { children: ReactNode; navigation: ReactNode; title: string; staff?: boolean; mobileNav?: ReactNode }) {
+export function AppShell({ children, navigation, title, staff = false, mobileNav, accountActions }: { children: ReactNode; navigation: ReactNode; title: string; staff?: boolean; mobileNav?: ReactNode; accountActions?: ReactNode }) {
   const { text, direction } = useLocale();
   const { user } = useSessionUser();
   const [open, setOpen] = useState(false);
@@ -66,7 +66,9 @@ export function AppShell({ children, navigation, title, staff = false, mobileNav
           <Link to="/help" className="text-sm font-medium text-primary">{text("Need help?")}</Link>
           <p className="mt-2 text-xs leading-5 text-muted-foreground">{text("Support is available Sunday–Thursday, 9am–6pm Riyadh time.")}</p>
         </div>
-        <Button asChild variant="ghost" className="mt-3 h-10 w-full justify-start text-muted-foreground"><Link to={staff ? "/console" : "/verification"}><Settings />{text("Settings")}</Link></Button>
+        {/* Extra account entries (customer app: "Install the app on your phone"); choosing one closes the phone menu. */}
+        {accountActions && <div className="mt-3" onClick={() => setOpen(false)}>{accountActions}</div>}
+        <Button asChild variant="ghost" className={`${accountActions ? "" : "mt-3 "}h-10 w-full justify-start text-muted-foreground`}><Link to={staff ? "/console" : "/verification"}><Settings />{text("Settings")}</Link></Button>
         <Button variant="ghost" className="h-10 w-full justify-start text-muted-foreground" onClick={handleSignOut}><LogOut />{text("Sign out")}</Button>
         <Button variant="ghost" className="h-9 w-full justify-start text-xs text-muted-foreground" onClick={handleSignOutEverywhere}>{text("Sign out of all devices", "تسجيل الخروج من كل الأجهزة")}</Button>
       </div>
@@ -81,7 +83,7 @@ export function AppShell({ children, navigation, title, staff = false, mobileNav
         </SheetContent>
       </Sheet>
       <div className="app-column min-w-0 lg:ms-[264px]">
-        <div data-no-localize className="flex items-center justify-center gap-2 bg-brand-strong px-4 py-2 text-center text-xs text-white"><span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-brand-mint" />{text("Demo: the payment provider is simulated and no real money moves.", "نسخة تجريبية: مزوّد الدفع محاكى ولا تتحرك أموال حقيقية.")}</div>
+        <div data-no-localize className="flex items-center justify-center gap-2 bg-brand-strong px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] text-center text-xs text-white"><span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-brand-mint" />{text("Demo: the payment provider is simulated and no real money moves.", "نسخة تجريبية: مزوّد الدفع محاكى ولا تتحرك أموال حقيقية.")}</div>
         <SiteNotice />
         <header data-no-localize className="app-topbar flex h-[68px] items-center gap-3 border-b border-border bg-card px-4 lg:px-8">
           <Button variant="ghost" size="icon" className="shrink-0 lg:hidden" onClick={() => setOpen(true)} aria-label={text("Open navigation")}><Menu /></Button>
@@ -93,7 +95,7 @@ export function AppShell({ children, navigation, title, staff = false, mobileNav
             <div className="hidden max-w-36 sm:block"><p className="truncate text-xs font-medium" data-no-localize>{name}</p><p className="text-xs text-muted-foreground">{text(staff ? "Staff console" : "Customer view")}</p></div>
           </div>
         </header>
-        <main key={pathname} className={`app-content min-w-0 p-4 animate-in fade-in duration-300 lg:p-8 ${mobileNav ? "pb-32 lg:pb-8" : ""}`}>{signOutError && <p data-no-localize role="alert" className="mb-4 text-sm text-destructive">{signOutError}</p>}<InAppShell.Provider value={true}>{children}</InAppShell.Provider></main>
+        <main key={pathname} className={`app-content min-w-0 p-4 animate-in fade-in duration-300 lg:p-8 ${mobileNav ? "pb-[calc(8rem+env(safe-area-inset-bottom))] lg:pb-8" : ""}`}>{signOutError && <p data-no-localize role="alert" className="mb-4 text-sm text-destructive">{signOutError}</p>}<InAppShell.Provider value={true}>{children}</InAppShell.Provider></main>
         {!staff && mobileNav}
       </div>
     </div>

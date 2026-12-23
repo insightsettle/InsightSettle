@@ -13,13 +13,14 @@ import { clientAction } from "@/lib/deal-display";
 import { showCustomerPrompts } from "@/lib/account-display";
 import { auctionAccess } from "@/lib/auction-client";
 import { PageSkeleton } from "@/components/motion/Motion";
+import { InstallAppMenuItem, InstallAppPrompt } from "@/components/site/InstallAppPrompt";
 
 export function ClientShell({ children }: { children: ReactNode }) {
   const { text } = useLocale();
   const { isStaff, loading: staffLoading } = useStaffAccess();
   const navigate = useNavigate();
   useEffect(() => { if (isStaff) void navigate({ to: "/console", replace: true }); }, [isStaff, navigate]);
-  const { pathname, hash } = useLocation();
+  const { pathname, hash, searchStr } = useLocation();
   const { user } = useSessionUser();
   const { data: auctionsAccess } = useQuery({ queryKey: ["auction-access"], queryFn: auctionAccess, enabled: !!user });
   const dealsQuery = useQuery({ queryKey: ["my-deals"], queryFn: listMyDeals });
@@ -58,7 +59,7 @@ export function ClientShell({ children }: { children: ReactNode }) {
     </Link>
   );
   const mobileNav = onDealPage ? undefined : (
-    <nav data-no-localize aria-label={text("Main", "الرئيسية")} className="fixed inset-x-3 bottom-3 z-40 grid grid-cols-5 items-center gap-1 rounded-3xl border border-border bg-card/95 p-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] shadow-[0_20px_40px_-20px_rgb(12_42_34/0.45)] backdrop-blur lg:hidden">
+    <nav data-no-localize aria-label={text("Main", "الرئيسية")} className="fixed inset-x-[max(0.75rem,env(safe-area-inset-left))] bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 grid grid-cols-5 items-center gap-1 rounded-3xl border border-border bg-card/95 p-1.5 shadow-[0_20px_40px_-20px_rgb(12_42_34/0.45)] backdrop-blur lg:hidden">
       {tab("/dashboard", ["Home", "الرئيسية"], Home, pathname === "/dashboard" && hash !== "saved-deals", actionCount)}
       {tab("/dashboard", ["Deals", "الصفقات"], Handshake, onDeals, undefined, "saved-deals")}
       <Link to="/deals/new" aria-label={text("New deal", "صفقة جديدة")} className="gradient-brand mx-auto -mt-7 grid size-14 place-items-center rounded-full text-white shadow-[0_14px_28px_-12px_rgb(19_128_101/0.9)] ring-4 ring-background"><Plus className="size-6" strokeWidth={2.4} /></Link>
@@ -69,5 +70,7 @@ export function ClientShell({ children }: { children: ReactNode }) {
   // The welcome story is full-screen, without the app chrome.
   if (pathname === "/welcome") return <>{children}</>;
   if (!showCustomerPrompts(isStaff, staffLoading)) return <div className="mx-auto max-w-6xl p-6 lg:p-10"><PageSkeleton label={text("Loading…", "جارٍ التحميل…")} /></div>;
-  return <AppShell navigation={nav} title={title} mobileNav={mobileNav}>{(dealsQuery.isError || milestonesQuery.isError) && <div data-no-localize role="alert" className="mb-4 flex flex-wrap items-center gap-3 text-sm text-destructive">{text("Some account information could not be loaded.", "تعذّر تحميل بعض معلومات الحساب.")}<Button variant="outline" onClick={() => { void dealsQuery.refetch(); void milestonesQuery.refetch(); }}>{text("Try again", "حاول مرة أخرى")}</Button></div>}{children}</AppShell>;
+  // "Install Insight on your phone": opens by itself only on the home page (see src/lib/install-app.ts); the welcome story,
+  // MFA screens (MfaGate renders before this shell) and the staff console never reach it.
+  return <><AppShell navigation={nav} title={title} mobileNav={mobileNav} accountActions={<InstallAppMenuItem />}>{(dealsQuery.isError || milestonesQuery.isError) && <div data-no-localize role="alert" className="mb-4 flex flex-wrap items-center gap-3 text-sm text-destructive">{text("Some account information could not be loaded.", "تعذّر تحميل بعض معلومات الحساب.")}<Button variant="outline" onClick={() => { void dealsQuery.refetch(); void milestonesQuery.refetch(); }}>{text("Try again", "حاول مرة أخرى")}</Button></div>}{children}</AppShell><InstallAppPrompt userId={user?.id} isStaff={isStaff} pathname={pathname} search={searchStr} /></>;
 }
