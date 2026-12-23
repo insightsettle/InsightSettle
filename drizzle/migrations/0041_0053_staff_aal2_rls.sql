@@ -61,3 +61,22 @@ BEGIN
     EXECUTE stmt;
   END LOOP;
 END $$;
+
+-- Identity-document reviews are written only by the server (staffReviewKycDocument: no self-review, reason and audit for
+-- a changed review). Browser roles cannot change the review fields, whatever their RLS policies allow.
+CREATE OR REPLACE FUNCTION public.guard_kyc_review_server_only() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = public AS $$
+BEGIN
+  IF current_user IN ('authenticated', 'anon')
+     AND (NEW.status IS DISTINCT FROM OLD.status OR NEW.reviewed_by IS DISTINCT FROM OLD.reviewed_by
+          OR NEW.reviewed_at IS DISTINCT FROM OLD.reviewed_at OR NEW.review_note IS DISTINCT FROM OLD.review_note) THEN
+    RAISE EXCEPTION 'Identity documents are reviewed in the staff console only';
+  END IF;
+  RETURN NEW;
+END $$;
+DO $$
+BEGIN
+  IF to_regclass('public.kyc_documents') IS NULL THEN RETURN; END IF;
+  DROP TRIGGER IF EXISTS guard_kyc_review_server_only ON public.kyc_documents;
+  CREATE TRIGGER guard_kyc_review_server_only BEFORE UPDATE ON public.kyc_documents FOR EACH ROW EXECUTE FUNCTION public.guard_kyc_review_server_only();
+END $$;

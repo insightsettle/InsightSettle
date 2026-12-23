@@ -22,6 +22,7 @@ GRANT EXECUTE ON FUNCTION public.aml_staff_reader(uuid) TO authenticated, servic
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS nationality_code text;
 ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_nationality_code_check;
 ALTER TABLE public.profiles ADD CONSTRAINT profiles_nationality_code_check CHECK (nationality_code IS NULL OR nationality_code ~ '^[A-Z]{2}$');
+-- (Locking identity fields after verification is PR #4's F-04 trigger; nationality_code is a plain column it can include.)
 
 -- ── Lists (staff-managed, uploaded as CSV; every upload audited) ─────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.aml_list_uploads (
@@ -108,6 +109,10 @@ CREATE INDEX IF NOT EXISTS aml_cases_hold ON public.aml_cases(subject_user_id) W
 CREATE UNIQUE INDEX IF NOT EXISTS aml_one_open_screening_case ON public.aml_cases(subject_user_id) WHERE origin = 'screening' AND status <> 'closed';
 -- refund_only (four-eyes): the buyer's refund may go ahead while the release/payout hold on the matched party stays.
 ALTER TABLE public.aml_cases ADD COLUMN IF NOT EXISTS refund_allowed boolean NOT NULL DEFAULT false;
+-- refund_only is scoped to deals: the deals where the matched subject is the seller or a payout beneficiary (never the
+-- buyer, who would receive the refund), fixed when the decision is proposed; future deals are not covered.
+ALTER TABLE public.aml_cases ADD COLUMN IF NOT EXISTS refund_deal_ids uuid[] NOT NULL DEFAULT '{}';
+ALTER TABLE public.aml_cases ADD COLUMN IF NOT EXISTS proposed_refund_deal_ids uuid[];
 ALTER TABLE public.aml_cases DROP CONSTRAINT IF EXISTS aml_cases_proposed_decision_check;
 ALTER TABLE public.aml_cases ADD CONSTRAINT aml_cases_proposed_decision_check CHECK (proposed_decision IS NULL OR proposed_decision IN ('discount', 'confirm_match', 'close', 'lift_hold', 'refund_only'));
 
@@ -236,7 +241,9 @@ BEGIN
      OR NEW.decision_proposed_by IS DISTINCT FROM OLD.decision_proposed_by THEN
     RAISE EXCEPTION 'AML case decisions are recorded only through the four-eyes decision step';
   END IF;
-  IF NEW.refund_allowed IS DISTINCT FROM OLD.refund_allowed THEN RAISE EXCEPTION 'Allowing refunds needs a second staff member (four-eyes)'; END IF;
+  IF NEW.refund_allowed IS DISTINCT FROM OLD.refund_allowed OR NEW.refund_deal_ids IS DISTINCT FROM OLD.refund_deal_ids OR NEW.proposed_refund_deal_ids IS DISTINCT FROM OLD.proposed_refund_deal_ids THEN
+    RAISE EXCEPTION 'Allowing refunds needs a second staff member (four-eyes)';
+  END IF;
   IF NEW.proposed_decision IS DISTINCT FROM OLD.proposed_decision OR NEW.proposed_by IS DISTINCT FROM OLD.proposed_by OR NEW.proposal_version IS DISTINCT FROM OLD.proposal_version THEN
     RAISE EXCEPTION 'AML case proposals are recorded only through the proposal step';
   END IF;
@@ -266,14 +273,34 @@ END $$;
 REVOKE ALL ON FUNCTION public.aml_open_screening_case(uuid, uuid, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.aml_open_screening_case(uuid, uuid, text) TO service_role;
 
+-- Deals a refund_only decision can cover: the subject is the seller or a payout beneficiary, never the buyer (the refund
+-- recipient), the deal is not finished, and it is not covered yet.
+CREATE OR REPLACE FUNCTION public.aml_refund_only_deals(c public.aml_cases) RETURNS uuid[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT coalesce(array_agg(d.id ORDER BY d.created_at), '{}') FROM public.deals d
+  WHERE d.buyer_id IS DISTINCT FROM c.subject_user_id
+    AND (d.seller_id = c.subject_user_id OR EXISTS (SELECT 1 FROM public.deal_payout_splits s WHERE s.deal_id = d.id AND s.beneficiary_id = c.subject_user_id))
+    AND d.status::text NOT IN ('released', 'completed', 'refunded', 'partially_refunded', 'cancelled', 'rejected', 'expired', 'closed')
+    AND NOT (d.id = ANY(c.refund_deal_ids))
+$$;
+REVOKE ALL ON FUNCTION public.aml_refund_only_deals(public.aml_cases) FROM PUBLIC, anon, authenticated;
+-- For the console (server, service role): the deals a refund_only decision on this case would cover now.
+CREATE OR REPLACE FUNCTION public.aml_case_refund_only_deals(_case uuid) RETURNS uuid[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT CASE WHEN c.holds_money AND c.decision IS NOT DISTINCT FROM 'confirmed_match' THEN public.aml_refund_only_deals(c) ELSE '{}'::uuid[] END
+  FROM public.aml_cases c WHERE c.id = _case
+$$;
+REVOKE ALL ON FUNCTION public.aml_case_refund_only_deals(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_case_refund_only_deals(uuid) TO service_role;
+
 CREATE OR REPLACE FUNCTION public.aml_decision_allowed(c public.aml_cases, _decision text) RETURNS boolean
-LANGUAGE sql IMMUTABLE AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   SELECT coalesce(CASE _decision
     WHEN 'discount' THEN c.origin = 'screening' AND c.decision IS NULL AND c.status <> 'closed'
     WHEN 'confirm_match' THEN c.origin = 'screening' AND c.decision IS NULL AND c.status <> 'closed'
     WHEN 'close' THEN c.status <> 'closed'
     WHEN 'lift_hold' THEN c.holds_money AND c.decision IS NOT DISTINCT FROM 'confirmed_match'
-    WHEN 'refund_only' THEN c.holds_money AND c.decision IS NOT DISTINCT FROM 'confirmed_match' AND NOT c.refund_allowed
+    WHEN 'refund_only' THEN c.holds_money AND c.decision IS NOT DISTINCT FROM 'confirmed_match' AND cardinality(public.aml_refund_only_deals(c)) > 0
     ELSE false END, false)
 $$;
 
@@ -293,6 +320,7 @@ BEGIN
   IF NOT public.aml_decision_allowed(c, _decision) THEN RAISE EXCEPTION 'This decision is not available for the case in its current state'; END IF;
   PERFORM set_config('insight.aml_decision', 'on', true);
   UPDATE public.aml_cases SET proposed_decision = _decision, proposed_by = _actor, proposed_at = now(), proposed_reason = left(_reason, 2000),
+    proposed_refund_deal_ids = CASE WHEN _decision = 'refund_only' THEN public.aml_refund_only_deals(c) ELSE NULL END,
     proposal_version = proposal_version + 1, status = CASE WHEN status = 'open' THEN 'under_review' ELSE status END, updated_at = now()
     WHERE id = c.id RETURNING proposal_version INTO v;
   PERFORM set_config('insight.aml_decision', 'off', true);
@@ -320,7 +348,7 @@ BEGIN
   d := c.proposed_decision;
   PERFORM set_config('insight.aml_decision', 'on', true);
   IF NOT _approve THEN
-    UPDATE public.aml_cases SET proposed_decision = NULL, proposed_by = NULL, proposed_at = NULL, proposed_reason = NULL, updated_at = now() WHERE id = c.id;
+    UPDATE public.aml_cases SET proposed_decision = NULL, proposed_by = NULL, proposed_at = NULL, proposed_reason = NULL, proposed_refund_deal_ids = NULL, updated_at = now() WHERE id = c.id;
     PERFORM set_config('insight.aml_decision', 'off', true);
     INSERT INTO public.aml_case_notes(case_id, author_id, kind, body) VALUES (c.id, _actor, 'decision_withdrawn', d || ': ' || left(_note, 3000));
     PERFORM public.staff_control_audit(_actor, 'AML_CASE_DECLINE', 'aml_cases', c.id::text, NULL, jsonb_build_object('decision', d), _note);
@@ -334,6 +362,8 @@ BEGIN
   new_decision := CASE d WHEN 'discount' THEN 'discounted' WHEN 'confirm_match' THEN 'confirmed_match' WHEN 'close' THEN coalesce(c.decision, 'closed_no_action') ELSE c.decision END;
   UPDATE public.aml_cases SET status = new_status, holds_money = new_hold, decision = new_decision, decided_by = _actor, decision_proposed_by = c.proposed_by,
     refund_allowed = CASE WHEN d = 'refund_only' THEN true ELSE refund_allowed END,
+    refund_deal_ids = CASE WHEN d = 'refund_only' THEN (SELECT coalesce(array_agg(DISTINCT x), '{}') FROM unnest(refund_deal_ids || coalesce(c.proposed_refund_deal_ids, '{}')) x) ELSE refund_deal_ids END,
+    proposed_refund_deal_ids = NULL,
     decided_at = now(), decision_reason = left(_note, 2000), closed_at = CASE WHEN new_status = 'closed' THEN now() ELSE closed_at END,
     proposed_decision = NULL, proposed_by = NULL, proposed_at = NULL, proposed_reason = NULL, updated_at = now() WHERE id = c.id;
   PERFORM set_config('insight.aml_decision', 'off', true);
@@ -356,11 +386,24 @@ $$;
 REVOKE ALL ON FUNCTION public.aml_party_on_hold(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.aml_party_on_hold(uuid) TO service_role;
 
--- A confirmed match still on hold also freezes refunds (pending the compliance officer) unless a four-eyes refund_only
--- decision allowed the buyer's refund; potential matches do not freeze refunds.
+-- A confirmed match still on hold freezes refunds on a deal (pending the compliance officer); potential matches do not.
+--  * the refund recipient (the buyer) has a confirmed match: ALWAYS frozen (refund_only never covers this);
+--  * the seller or a payout beneficiary has one: frozen unless a four-eyes refund_only decision covers THIS deal.
+CREATE OR REPLACE FUNCTION public.aml_refund_frozen(_deal uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.deals d JOIN public.aml_cases c ON c.holds_money AND c.decision = 'confirmed_match'
+    WHERE d.id = _deal AND (
+      c.subject_user_id = d.buyer_id
+      OR ((c.subject_user_id = d.seller_id OR EXISTS (SELECT 1 FROM public.deal_payout_splits s WHERE s.deal_id = d.id AND s.beneficiary_id = c.subject_user_id))
+          AND NOT (_deal = ANY(c.refund_deal_ids)))))
+$$;
+REVOKE ALL ON FUNCTION public.aml_refund_frozen(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_refund_frozen(uuid) TO service_role;
+-- Kept for compatibility with the first versions (any confirmed match on hold, ignoring refund_only).
 CREATE OR REPLACE FUNCTION public.aml_party_frozen(_user uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT _user IS NOT NULL AND EXISTS (SELECT 1 FROM public.aml_cases WHERE subject_user_id = _user AND holds_money AND decision = 'confirmed_match' AND NOT refund_allowed)
+  SELECT _user IS NOT NULL AND EXISTS (SELECT 1 FROM public.aml_cases WHERE subject_user_id = _user AND holds_money AND decision = 'confirmed_match')
 $$;
 REVOKE ALL ON FUNCTION public.aml_party_frozen(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.aml_party_frozen(uuid) TO service_role;
@@ -381,13 +424,18 @@ BEGIN
   IF NEW.status NOT IN ('pending', 'processing', 'succeeded') THEN RETURN NEW; END IF;
   IF NEW.kind = 'refund' THEN
     IF TG_OP = 'UPDATE' THEN RETURN NEW; END IF;
-    SELECT buyer_id, seller_id INTO d FROM public.deals WHERE id = NEW.deal_id;
-    IF public.aml_party_frozen(d.buyer_id) OR public.aml_party_frozen(d.seller_id) THEN
+    IF public.aml_refund_frozen(NEW.deal_id) THEN
       RAISE EXCEPTION 'Refund frozen: a confirmed compliance match is waiting for the compliance officer';
     END IF;
     RETURN NEW;
   END IF;
   IF NEW.kind NOT IN ('funding', 'release') THEN RETURN NEW; END IF;
+  -- Automatic releases (no actor, or the auto-release job's key) never pay a deal with a confirmed-match party, even after
+  -- lift_hold: milestone and retention jobs included, not only run_auto_release.
+  IF TG_OP = 'INSERT' AND NEW.kind = 'release' AND (NEW.created_by IS NULL OR coalesce(NEW.idempotency_key, '') LIKE '%-RELEASE-AUTO')
+     AND public.aml_deal_auto_release_blocked(NEW.deal_id) THEN
+    RAISE EXCEPTION 'Money step paused: automatic release is not allowed for this deal (compliance review)';
+  END IF;
   -- Release confirmations: only the change to succeeded is checked (a payout cannot complete while on hold).
   IF TG_OP = 'UPDATE' AND (NEW.kind <> 'release' OR NEW.status <> 'succeeded' OR OLD.status = 'succeeded') THEN RETURN NEW; END IF;
   SELECT buyer_id, seller_id INTO d FROM public.deals WHERE id = NEW.deal_id;
@@ -555,26 +603,46 @@ GRANT EXECUTE ON FUNCTION public.aml_install_state(), public.aml_installed() TO 
 -- freezes the refund, the deal stays as it is (the server alerts staff). Isolated from other cancellation code.
 CREATE OR REPLACE FUNCTION public.aml_cancel_pending_deal(_deal uuid, _actor uuid, _refund_key text, _note text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
-DECLARE d public.deals; paid record; refund_id uuid;
+DECLARE d public.deals; f record; refunds uuid[] := '{}'; rid uuid; n integer := 0; pending integer;
 BEGIN
   SELECT * INTO d FROM public.deals WHERE id = _deal FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Deal not found'; END IF;
   IF d.status::text <> 'pending_funding' THEN RAISE EXCEPTION 'This deal is no longer waiting for funding'; END IF;
-  SELECT id, amount, currency INTO paid FROM public.deal_transactions
-    WHERE deal_id = _deal AND kind = 'funding' AND status IN ('processing', 'succeeded') ORDER BY created_at LIMIT 1;
-  IF paid.id IS NOT NULL AND (public.aml_party_frozen(d.buyer_id) OR public.aml_party_frozen(d.seller_id)) THEN
+  -- Lock every money-in row of the deal (a confirmation cannot land halfway), refuse while one is still in progress.
+  PERFORM 1 FROM public.deal_transactions WHERE deal_id = _deal AND kind = 'funding' FOR UPDATE;
+  SELECT count(*) INTO pending FROM public.deal_transactions WHERE deal_id = _deal AND kind = 'funding' AND status IN ('pending', 'processing');
+  IF pending > 0 THEN RAISE EXCEPTION 'Funding in progress, try again in a few minutes'; END IF;
+  IF EXISTS (SELECT 1 FROM public.deal_transactions WHERE deal_id = _deal AND kind = 'funding' AND status = 'succeeded') AND public.aml_refund_frozen(_deal) THEN
     RETURN jsonb_build_object('status', 'refund_frozen');
   END IF;
   UPDATE public.deals SET status = 'cancelled', cancelled_at = now() WHERE id = _deal;
-  IF paid.id IS NOT NULL THEN
+  -- One refund per succeeded money-in (keys stay stable for retries).
+  FOR f IN SELECT id, amount, currency FROM public.deal_transactions WHERE deal_id = _deal AND kind = 'funding' AND status = 'succeeded' ORDER BY created_at, id LOOP
+    n := n + 1;
     INSERT INTO public.deal_transactions(deal_id, kind, amount, currency, status, provider, original_transaction_id, idempotency_key, note, created_by)
-      VALUES (_deal, 'refund', paid.amount, paid.currency, 'processing', 'manual', paid.id, _refund_key, left(_note, 500), _actor)
-      RETURNING id INTO refund_id;
-  END IF;
-  RETURN jsonb_build_object('status', 'cancelled', 'refund_id', refund_id);
+      VALUES (_deal, 'refund', f.amount, f.currency, 'processing', 'manual', f.id, CASE WHEN n = 1 THEN _refund_key ELSE _refund_key || '-' || n END, left(_note, 500), _actor)
+      RETURNING id INTO rid;
+    refunds := refunds || rid;
+  END LOOP;
+  RETURN jsonb_build_object('status', 'cancelled', 'refund_id', refunds[1], 'refund_ids', to_jsonb(refunds));
 END $$;
 REVOKE ALL ON FUNCTION public.aml_cancel_pending_deal(uuid, uuid, text, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.aml_cancel_pending_deal(uuid, uuid, text, text) TO service_role;
+
+-- A change of name, date of birth or nationality code asks for a rescreen at the next scheduled run (marker: the rating's
+-- next_rescreen_at moves to now; parties without a rating are already due).
+CREATE OR REPLACE FUNCTION public.aml_profile_rescreen_marker() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NEW.full_name IS DISTINCT FROM OLD.full_name OR NEW.date_of_birth IS DISTINCT FROM OLD.date_of_birth OR NEW.nationality_code IS DISTINCT FROM OLD.nationality_code THEN
+    UPDATE public.party_risk_ratings SET next_rescreen_at = now() WHERE user_id = NEW.id;
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE EXECUTE ON FUNCTION public.aml_profile_rescreen_marker() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS aml_profile_rescreen_marker ON public.profiles;
+CREATE TRIGGER aml_profile_rescreen_marker AFTER UPDATE OF full_name, date_of_birth, nationality_code ON public.profiles
+  FOR EACH ROW EXECUTE FUNCTION public.aml_profile_rescreen_marker();
 
 -- Parties due for (re)screening: never rated, or past next_rescreen_at (used by the scheduled job, oldest first).
 CREATE OR REPLACE FUNCTION public.aml_parties_due(_limit integer) RETURNS TABLE(user_id uuid)

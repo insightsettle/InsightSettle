@@ -28,7 +28,8 @@ async function decide(caseId: string, d: string) {
 }
 const deal = async (status = "held", extra = "") => (await q<{ id: string }>(`INSERT INTO deals(ref, status, amount, currency, buyer_id, seller_id${extra ? ", auto_release_at" : ""}) VALUES ('DL-R2',$1,100,'SAR',$2,$3${extra ? ", now() - interval '1 day'" : ""}) RETURNING id`, [status, BUYER, SELLER]))[0]!.id;
 const refund = (d: string) => q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency) VALUES ($1,'refund','processing',1,'SAR')`, [d]);
-const release = (d: string) => q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency) VALUES ($1,'release','processing',1,'SAR')`, [d]);
+/** A release started by a person (created_by set); automatic releases have no actor. */
+const release = (d: string, by: string | null = A) => q(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency, created_by) VALUES ($1,'release','processing',1,'SAR',$2)`, [d, by]);
 
 describe("N4: refund-only exit for a confirmed match", () => {
   it("refund_only (four-eyes) lets the buyer's refund through while release/payout stay held; auto-release never pays the confirmed party", async () => {

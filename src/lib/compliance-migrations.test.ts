@@ -160,7 +160,8 @@ describe("0051 AML access and four-eyes case decisions", () => {
 
   it("a payout confirmation (release → succeeded) is refused while the beneficiary is on hold", async () => {
     const deal = await heldDeal();
-    const [{ id }] = await q<{ id: string }>(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency) VALUES ($1,'release','processing',1000,'SAR') RETURNING id`, [deal]) as [{ id: string }];
+    // Started by a person (created_by set): automatic releases (no actor) are refused earlier when a party has a confirmed match.
+    const [{ id }] = await q<{ id: string }>(`INSERT INTO deal_transactions(deal_id, kind, status, amount, currency, created_by) VALUES ($1,'release','processing',1000,'SAR',$2) RETURNING id`, [deal, A]) as [{ id: string }];
     const { caseId } = await screeningCase(SELLER);
     await expect(q(`UPDATE deal_transactions SET status='succeeded' WHERE id=$1`, [id])).rejects.toThrow(/compliance review/);
     const [{ v }] = await q<{ v: number }>(`SELECT aml_case_propose($1,$2,'discount','Namesake, different person') AS v`, [caseId, B]) as [{ v: number }];
@@ -239,7 +240,9 @@ describe("QA fixes on the AML database layer", () => {
     expect((await q(`SELECT iban FROM payout_accounts WHERE user_id=$1`, [SELLER]))[0]).toEqual({ iban: "SA0000000000000000000001" });
     // aal2 admin: the existing staff branches work again.
     expect((await asUser(A, "aal2", `SELECT (SELECT count(*) FROM aml_cases)::int AS c`))[0]!.c).toBeGreaterThan(0);
-    expect(await asUser(A, "aal2", `UPDATE kyc_documents SET status='approved' WHERE id=$1 RETURNING 1 AS ok`, [doc!.id])).toEqual([{ ok: 1 }]);
+    // aal2 passes RLS, but identity reviews are server-only since QA round 3 (L-c): the staff console's server function does it.
+    await expect(asUser(A, "aal2", `UPDATE kyc_documents SET status='approved' WHERE id=$1 RETURNING 1 AS ok`, [doc!.id])).rejects.toThrow(/staff console only/);
+    expect(await asUser(A, "aal2", `UPDATE kyc_documents SET file_name = file_name WHERE id=$1 RETURNING 1 AS ok`, [doc!.id])).toEqual([{ ok: 1 }]);
     // Customers (non-staff) keep their own access with an aal1 session.
     expect(await asUser(SELLER, "aal1", `UPDATE payout_accounts SET account_name='Fictional Seller Co' WHERE user_id=$1 RETURNING 1 AS ok`, [SELLER])).toEqual([{ ok: 1 }]);
     expect((await asUser(BUYER, "aal1", `SELECT count(*)::int AS k FROM kyc_documents`))[0]!.k).toBeGreaterThan(0);

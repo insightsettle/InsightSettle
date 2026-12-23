@@ -68,7 +68,7 @@ export async function complianceDb(opts: { round1?: boolean } = {}) {
     CREATE TABLE public.ledger_entries (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), deal_id uuid, account text, debit numeric DEFAULT 0, credit numeric DEFAULT 0);
     CREATE TABLE public.tax_invoices (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), deal_id uuid);
     CREATE TABLE public.kyc_documents (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, doc_type text DEFAULT 'national_id', file_name text DEFAULT 'id.pdf',
-      status text NOT NULL DEFAULT 'pending', reviewed_at timestamptz, reviewed_by uuid, file_path text);
+      status text NOT NULL DEFAULT 'pending', reviewed_at timestamptz, reviewed_by uuid, review_note text, file_path text);
     CREATE SCHEMA storage;
     CREATE TABLE storage.objects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text NOT NULL, name text NOT NULL);
     CREATE FUNCTION storage.foldername(name text) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$ SELECT string_to_array(name, '/') $$;

@@ -141,20 +141,24 @@ ALTER TABLE public.platform_settings ADD COLUMN IF NOT EXISTS staff_mfa_break_gl
 -- database role and the signed-in user (if any). Only admin-level staff pass during the window (migration 0053).
 CREATE OR REPLACE FUNCTION public.guard_staff_break_glass() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE old_until timestamptz;
 BEGIN
-  IF NEW.staff_mfa_break_glass_until IS NOT DISTINCT FROM OLD.staff_mfa_break_glass_until THEN RETURN NEW; END IF;
+  -- The settings row is a singleton: deleting it (to re-insert it without these checks) is refused.
+  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'The platform settings row cannot be deleted'; END IF;
+  old_until := CASE WHEN TG_OP = 'UPDATE' THEN OLD.staff_mfa_break_glass_until END;
+  IF NEW.staff_mfa_break_glass_until IS NOT DISTINCT FROM old_until THEN RETURN NEW; END IF;
   IF NEW.staff_mfa_break_glass_until IS NOT NULL AND NEW.staff_mfa_break_glass_until > now() + interval '4 hours' THEN
     RAISE EXCEPTION 'Break-glass window can be at most 4 hours ahead';
   END IF;
   INSERT INTO public.audit_logs(user_id, action, entity, entity_id, old_value, new_value)
   VALUES (auth.uid(), CASE WHEN NEW.staff_mfa_break_glass_until IS NULL OR NEW.staff_mfa_break_glass_until <= now() THEN 'STAFF_MFA_BREAK_GLASS_CLEAR' ELSE 'STAFF_MFA_BREAK_GLASS_SET' END,
-    'platform_settings', 'true', jsonb_build_object('until', OLD.staff_mfa_break_glass_until),
+    'platform_settings', 'true', jsonb_build_object('until', old_until, 'op', TG_OP),
     jsonb_build_object('until', NEW.staff_mfa_break_glass_until, 'db_role', session_user::text));
   RETURN NEW;
 END $$;
 REVOKE EXECUTE ON FUNCTION public.guard_staff_break_glass() FROM PUBLIC, anon, authenticated;
 DROP TRIGGER IF EXISTS guard_staff_break_glass ON public.platform_settings;
-CREATE TRIGGER guard_staff_break_glass BEFORE UPDATE OF staff_mfa_break_glass_until ON public.platform_settings
+CREATE TRIGGER guard_staff_break_glass BEFORE INSERT OR UPDATE OF staff_mfa_break_glass_until OR DELETE ON public.platform_settings
   FOR EACH ROW EXECUTE FUNCTION public.guard_staff_break_glass();
 
 -- Migration-safe: rows of a kind this list does not know (added outside these files) must not make the migration fail.
