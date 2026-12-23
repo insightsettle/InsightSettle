@@ -14,12 +14,14 @@ export function PartnerBanner({ dealId, status }: { dealId: string; status: stri
   const p = q.data;
   if (!p?.name) return null;
   const paid = status !== "pending_funding" && status !== "cancelled";
+  // F-19: render the partner's return link only for an https URL, whatever is stored.
+  const safeReturn = (() => { try { const u = new URL(String(p.returnUrl ?? "")); return u.protocol === "https:" ? u.toString() : null; } catch { return null; } })();
   return (
     <div data-no-localize className="mt-3 flex flex-wrap items-center gap-3 rounded-2xl border border-border bg-accent/40 p-3 text-sm sm:p-4">
       <Info className="size-4 shrink-0 text-primary" />
       <p className="min-w-0 flex-1">{text(`This deal was created by ${p.name} through Insight.`, `أنشأ ${p.name} هذه الصفقة عبر إنسايت.`)}</p>
-      {p.returnUrl && paid && (
-        <Button asChild size="sm" variant="outline"><a href={p.returnUrl} rel="noopener noreferrer">{text(`Back to ${p.name}`, `العودة إلى ${p.name}`)}<ArrowUpRight /></a></Button>
+      {safeReturn && paid && (
+        <Button asChild size="sm" variant="outline"><a href={safeReturn} rel="noopener noreferrer">{text(`Back to ${p.name}`, `العودة إلى ${p.name}`)}<ArrowUpRight /></a></Button>
       )}
     </div>
   );
