@@ -93,3 +93,15 @@ BEGIN
     EXECUTE format('REVOKE TRUNCATE ON public.%I FROM PUBLIC, anon, authenticated', t);
   END LOOP;
 END $$;
+
+-- Storage: a customer could delete ANY of their own identity files (kyc_objects_delete_own), including reviewed ones,
+-- which removes retained KYC evidence. Now only a file whose document row is still pending and unreviewed (or has no row,
+-- e.g. an upload whose row insert failed) can be removed. Skipped where the storage schema is absent (tests).
+DO $$
+BEGIN
+  IF to_regclass('storage.objects') IS NULL THEN RETURN; END IF;
+  EXECUTE 'DROP POLICY IF EXISTS kyc_objects_delete_own ON storage.objects';
+  EXECUTE $p$CREATE POLICY kyc_objects_delete_own ON storage.objects FOR DELETE TO authenticated USING (
+    bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text
+    AND NOT EXISTS (SELECT 1 FROM public.kyc_documents k WHERE k.file_path = name AND (k.status <> 'pending' OR k.reviewed_at IS NOT NULL OR k.reviewed_by IS NOT NULL)))$p$;
+END $$;

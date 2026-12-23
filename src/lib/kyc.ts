@@ -48,10 +48,14 @@ export async function uploadKycDocument(file: File, docType: string) {
   if (error) throw error;
 }
 
+/**
+ * Withdraws an unreviewed upload. The record row goes first: if the database refuses (reviewed documents are retained,
+ * migration 0052), the file is kept, so retained evidence is never removed by a failed withdrawal.
+ */
 export async function deleteKycDocument(doc: KycDocument) {
-  await supabase.storage.from("kyc-documents").remove([doc.file_path]);
   const { error } = await supabase.from("kyc_documents").delete().eq("id", doc.id);
   if (error) throw error;
+  await supabase.storage.from("kyc-documents").remove([doc.file_path]);
 }
 
 export async function kycDocumentUrl(path: string) {

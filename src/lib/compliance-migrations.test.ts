@@ -156,6 +156,20 @@ describe("0052 record retention guard", () => {
     await expect(q(`DELETE FROM kyc_documents WHERE id=$1`, [r!.id])).rejects.toThrow(/Retained record/);
   });
 
+  it("storage: a customer can remove the file of an unreviewed upload, not of a reviewed identity document", async () => {
+    const pending = `${BUYER}/1-pending.pdf`, reviewed = `${BUYER}/2-reviewed.pdf`;
+    await q(`INSERT INTO kyc_documents(user_id, file_path) VALUES ($1,$2)`, [BUYER, pending]);
+    await q(`INSERT INTO kyc_documents(user_id, file_path, status, reviewed_at, reviewed_by) VALUES ($1,$2,'approved',now(),$3)`, [BUYER, reviewed, A]);
+    await q(`INSERT INTO storage.objects(bucket_id, name) VALUES ('kyc-documents',$1),('kyc-documents',$2)`, [pending, reviewed]);
+    const removed = await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('test.uid', $1, true)`, [BUYER]);
+      await tx.query(`SET LOCAL ROLE authenticated`);
+      return (await tx.query<{ name: string }>(`DELETE FROM storage.objects WHERE bucket_id='kyc-documents' RETURNING name`)).rows.map((r) => r.name);
+    });
+    expect(removed).toEqual([pending]);
+    expect((await q(`SELECT name FROM storage.objects`)).map((r: any) => r.name)).toEqual([reviewed]);
+  });
+
   it("the sandbox demo reset may clear deals; records of a relationship closed longer ago than the retention period (12 years after the approved change) may be deleted", async () => {
     const deal = await heldDeal();
     await db.transaction(async (tx) => {

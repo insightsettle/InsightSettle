@@ -65,7 +65,15 @@ export async function complianceDb() {
     CREATE TABLE public.ledger_entries (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), deal_id uuid, account text, debit numeric DEFAULT 0, credit numeric DEFAULT 0);
     CREATE TABLE public.tax_invoices (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), deal_id uuid);
     CREATE TABLE public.kyc_documents (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, doc_type text DEFAULT 'national_id', file_name text DEFAULT 'id.pdf',
-      status text NOT NULL DEFAULT 'pending', reviewed_at timestamptz, reviewed_by uuid);
+      status text NOT NULL DEFAULT 'pending', reviewed_at timestamptz, reviewed_by uuid, file_path text);
+    CREATE SCHEMA storage;
+    CREATE TABLE storage.objects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text NOT NULL, name text NOT NULL);
+    CREATE FUNCTION storage.foldername(name text) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$ SELECT string_to_array(name, '/') $$;
+    ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+    GRANT USAGE ON SCHEMA storage TO authenticated; GRANT SELECT, DELETE ON storage.objects TO authenticated; GRANT EXECUTE ON FUNCTION storage.foldername(text) TO authenticated;
+    CREATE POLICY kyc_objects_select_own ON storage.objects FOR SELECT TO authenticated USING (bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text);
+    CREATE POLICY kyc_objects_delete_own ON storage.objects FOR DELETE TO authenticated USING (bucket_id = 'kyc-documents' AND (storage.foldername(name))[1] = auth.uid()::text);
+    GRANT USAGE ON SCHEMA auth TO authenticated; GRANT SELECT ON public.kyc_documents TO authenticated;
     ${autoRelease()}
     ${financeRecords()}
   `);
