@@ -35,10 +35,23 @@ async function appendRecord(db: any, actorId: string, kind: string, subject: str
   const { data, error } = await db.rpc("finance_append_record", {
     _actor: actorId, _kind: kind, _subject: subject, _payload: payload, _reason: reason, _key: crypto.randomUUID(),
   });
-  if (error) throw new Error(/finance_records_kind_check|Proposal|function/i.test(String(error.message))
-    ? "Four-eyes approval needs database migration 0057. Nothing was changed."
-    : String(error.message));
+  if (error) throw new Error(proposalErrorMessage(error));
   return String(data);
+}
+
+export const NEEDS_0057 = "Four-eyes approval needs database migration 0057. Nothing was changed.";
+
+/**
+ * The message shown for a refused proposal. Only a genuinely missing migration (the function is missing, or the kind is
+ * not yet allowed by finance_records_kind_check) becomes the migration notice; every database refusal ("An open proposal
+ * already exists…", "Fee proposal must name its deal", …) is passed through unchanged (QA final L1). Pure, for tests.
+ */
+export function proposalErrorMessage(error: { code?: unknown; message?: unknown } | null | undefined): string {
+  const code = String(error?.code ?? "");
+  const message = String(error?.message ?? "The proposal could not be recorded.");
+  if (code === "PGRST202" || code === "42883") return NEEDS_0057;
+  if (code === "23514" && message.includes("finance_records_kind_check")) return NEEDS_0057;
+  return message;
 }
 
 export async function proposeFeeOverride(db: any, actorId: string, deal: { id: string; ref: string; currency: string; status: string }, input: FeeOfferInput) {

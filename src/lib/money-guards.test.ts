@@ -122,3 +122,22 @@ describe("F-11 cancel helper", () => {
     await expect(cancelUnfundedDeal(admin, { dealId: "d1", ref: "DL-1", actorId: "u", staff: false, note: "n" })).rejects.toThrow(/being confirmed/);
   });
 });
+
+describe("QA final L1: proposal refusals keep their database message", async () => {
+  const { proposalErrorMessage, NEEDS_0057 } = await import("./four-eyes-money.server");
+  it("only a genuinely missing migration becomes the migration notice", () => {
+    expect(proposalErrorMessage({ code: "PGRST202", message: "Could not find the function public.finance_append_record" })).toBe(NEEDS_0057);
+    expect(proposalErrorMessage({ code: "42883", message: "function finance_append_record does not exist" })).toBe(NEEDS_0057);
+    expect(proposalErrorMessage({ code: "23514", message: 'new row violates check constraint "finance_records_kind_check"' })).toBe(NEEDS_0057);
+  });
+  it("database refusals are passed through unchanged", () => {
+    for (const message of [
+      "An open proposal already exists for this item; approve or reject it first",
+      "Fee proposal must name its deal",
+      "Money proposal must name its transaction",
+      "Proposal missing",
+      "Independent approver required",
+    ]) expect(proposalErrorMessage({ code: "P0001", message })).toBe(message);
+    expect(proposalErrorMessage({ code: "23514", message: 'violates check constraint "other_check"' })).toBe('violates check constraint "other_check"');
+  });
+});
