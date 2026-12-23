@@ -239,3 +239,49 @@ QA round 2: the chain walk now follows the approver's whole grant history (any p
 QA round 3 (X4): the approval check also walks the PROPOSER's grant chain the same way and refuses when the approver appears in it, and requires the proposer's access to have been at least 24 hours old when the proposal was created. Proposals from staff whose access is under 24 hours old are also refused up front.
 
 **Migrations 0042 and 0043 are NOT applied.** Journal entries idx 30/31 and snapshots were added like 0041 (`drizzle-kit check` passes). The hosted database records drizzle migrations in `drizzle.__drizzle_migrations` (latest: 0041). Migrations 0031–0040 have no journal entry or record there, so they were applied by Lovable's agent outside the drizzle journal; no workflow in this repo applies migrations. Nothing shows that a GitHub sync applies them automatically. After merging, apply 0042 then 0043 deliberately (ask Lovable to apply the pending drizzle migrations, or run `drizzle-kit migrate` with `LOVABLE_DB_MIGRATION_URL`), then check: no INSERT/DELETE policy on `user_roles`, `staff_set_level` exists, and stored payloads have no `token`.
+
+## Security review fixes (23 Dec 2026, branch `fix/security-review-findings`)
+
+Findings from the internal security review (F-xx numbers). Code and migration files only: **nothing applied to the hosted database, nothing published.** Moyasar stays test mode only; fees, D-66 margins and four-eyes rules are unchanged. MFA (F-01), security headers/CSP (F-06), AML and record retention are handled on the separate `feat/aml-and-mfa` branch.
+
+### Migrations (NOT applied) — apply in this order after merging
+1. `0038_sec_money_races.sql` — one whole-deal / retention / milestone release, one ledger posting per transaction and account; locked `request_buyer_release` and `cancel_unfunded_deal`; funding refused on a closed deal; `run_auto_release` locks the deal row and needs delivery evidence. Refuses to run if duplicates already exist (none on 23 Dec).
+2. `0039_sec_identity_and_grants.sql` — server-only `account_type`, identity fields locked once verified, column-level profile grants, KYB-backed "verified business", legacy deal/term/KYC direct-write policies dropped, `has_role` no longer answers about other users, trigger functions not callable through the API, TRUNCATE/TRIGGER/REFERENCES and anon writes revoked, bucket size/type limits.
+3. `0040_sec_audit_integrity.sql` — actor/IP/user agent on audit rows, ID numbers and IBANs masked (existing rows redacted once), `audit_logs` / `ledger_entries` / `tax_invoices` / `finance_records` append-only, audit triggers on the tables that had none.
+4. `0041_sec_four_eyes_limits_cleanup.sql` — fee-waiver and settlement proposals, per-user rate limit, party message guard, `ad_media_jobs` dropped and `ad-media` bucket private, `sec_cron_secret_to_vault()`.
+
+The journal indexes are 38–41 (file names start with the index, as the tool names them; `drizzle-kit check` passes). If another branch also adds index 38+, the branch merged second must regenerate its migrations so the journal stays linear.
+
+After applying, check: `deal_transactions_one_deal_release` and `ledger_entries_one_posting` exist; no policy `deals_insert_party` / `kyc_documents_insert_own`; `has_function_privilege('authenticated','public.request_buyer_release(uuid,uuid,numeric,numeric,text,text,text,text)','execute')` is false; a test UPDATE on `audit_logs` is refused.
+
+### Behaviour changes to know
+| Area | Change |
+|---|---|
+| Buyer release (web + `/api/v1/release`) | Idempotent: key `<ref>-RELEASE-BUYER-<attempt>`; a repeated or concurrent request returns the existing release ("already recorded — no second payout"). |
+| Cancelling an unpaid deal | Refused while a payment is being confirmed. A payment confirmed on a deal that was closed meanwhile does not reopen it: it is recorded and staff are alerted for a refund review. |
+| Automatic release (F-16) | Still after the agreed inspection period, still skipped for disputes, cancellation reviews and frozen deals, **and now only with delivery evidence**: a carrier tracking number recorded with the shipment, or a "Proof of delivery" / "Shipping document" uploaded by the seller. A delivery confirmed by the seller alone is labelled "declared by the seller" and the funds wait for the buyer's confirmation (or a dispute). Milestone and retention auto-release rules are unchanged. |
+| Business status (F-03) | Members can no longer choose "Business". The account type becomes business when staff approve the business details (KYB). Partner API and auction organising need verified KYC **and** approved KYB. The existing demo auction organiser and the existing partner account owner have no approved KYB: verify their business details in the console before using those flows. |
+| Identity (F-04) | Once verified, name, ID type/number, date of birth, nationality, country and address are locked; "Request re-verification" returns the status to pending and alerts staff. |
+| KYC documents (F-05) | Recorded and reviewed through server functions (support level or higher); reviewers cannot review their own documents. |
+| Fee offers (F-12) | A special fee offer is a proposal; it applies only after a second, independent admin approves it in Finance › Operations & approvals (proposer can never approve; `assertIndependentApprover`). Removing an offer applies at once. With a connected provider, staff confirmation of a payout or refund also becomes a proposal. |
+| Party messages (F-14) | Notification titles come from fixed templates; the party's words appear only as a quote labelled "Written by the buyer/seller, not by Insight". Staff alerts only for evidence and help requests; 20 notices per 10 minutes per deal and user. Chat messages from parties are always stored as party messages under the profile name. |
+| AI endpoints (F-15) | Dispute analysis and document review need a deal the caller is a party to (or staff); 10 requests per hour per user (staff risk review: 30). |
+| Sessions (F-07) | The app signs out after 15 min of inactivity for staff and 30 min for members, and after 12 h (staff) / 7 days (members) from the last sign-in; staff server calls refuse sessions older than 12 h. "Sign out of all devices" added. |
+| Audit (F-08/F-09) | Staff writes carry the staff member's id (header trusted only on service-role requests), IP and user agent. Audit, ledger, invoice and finance tables are append-only; corrections are new rows. A future retention purge must set `insight.retention_purge = on` inside a service-only function. |
+| Dependencies (F-13) | zod 4.6.7, vite 8.1.7, seroval 1.6.12, undici 7.30.5, dompurify 3.5.2. |
+
+### Data shared with the AI provider (F-15)
+Dispute analysis sends the deal reference, the dispute description, the desired outcome and evidence file names/sizes; document review sends the deal summary, notes and up to 4 uploaded documents (contracts, identity papers if the member attaches them); the staff risk review sends up to 25 deal summaries with messages. All go through the Lovable AI Gateway to the OpenAI model `openai/gpt-6-astra` with `store: false`. The gateway's and OpenAI's processing region and retention terms are not confirmed; they belong in the privacy notice and the DPA before the bank review.
+
+### Settings the founder must change (dashboard, not code)
+- **Auth › Sessions** (Supabase / Lovable Cloud): *Time-box user sessions* 12 h (the platform setting applies to all users; the app adds the 7-day member limit and the 15/30-minute inactivity limits), *Inactivity timeout* 30 min. Then revoke existing sessions (226 open, oldest from September).
+- **Auth › Passwords** (F-29): minimum length 12, leaked-password protection on; confirm the sign-in rate limits.
+- **Cron secret** (F-23): rotate `LOVABLE_CRON_SECRET`, then in the SQL editor `select vault.create_secret('<new secret>', 'insight_cron_secret'); select public.sec_cron_secret_to_vault();` and confirm `cron.job.command` no longer contains the bearer value. If Lovable later rewrites its managed cron jobs, run the function again.
+- **Storage**: the `ad-media` bucket becomes private (0041); delete its 59 files if the ad no longer needs them.
+- **KYB**: approve the business details of the demo auction organiser and the partner account owner if those demos must keep working.
+
+### Tests
+New: `sec-money-races.test.ts` (PGlite + real PostgreSQL sessions when `RELEASE_RACE_DATABASE_URL` is set: two buyer releases at once, buyer release vs automatic release, cancel vs funding, delivery evidence), `money-guards.test.ts`, `delivery-evidence.test.ts`, `sec-identity.test.ts`, `sec-audit.test.ts`, `sec-four-eyes.test.ts`, `session-policy.test.ts`.
+
+### Not fixed here (listed for follow-up)
+F-17 antivirus scanning and server-side content sniffing; F-18 DNS-resolution check for partner webhooks; F-22 CAPTCHA and IP rate limits on public forms; F-24 longer deal references; F-25 credential AAD and key versioning; F-26 contracted FX source; F-27 `.env` is tracked (publishable values only; untracking it could break the Lovable build) and `main.dart.js` is committed; F-28 journal reconciliation for the older untracked migrations; column encryption of `id_number` / `iban`.
