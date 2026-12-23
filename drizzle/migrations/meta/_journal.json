@@ -281,6 +281,13 @@
       "when": 1798024650341,
       "tag": "0039_sec_identity_and_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798025061678,
+      "tag": "0040_sec_audit_integrity",
+      "breakpoints": true
     }
   ]
 }
