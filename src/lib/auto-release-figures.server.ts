@@ -12,7 +12,7 @@ export async function correctAutoReleaseFigures(admin: any): Promise<number> {
     .eq("kind", "release")
     .eq("status", "processing")
     .is("milestone_id", null)
-    .like("idempotency_key", "%-RELEASE-AUTO");
+    .like("idempotency_key", "%-RELEASE-AUTO%");
   if (error) throw error;
   if (!txs?.length) return 0;
   const { getDealPricingLocked } = await import("@/lib/deal-rules.server");

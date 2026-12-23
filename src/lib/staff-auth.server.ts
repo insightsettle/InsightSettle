@@ -34,7 +34,15 @@ export async function isStaffUser(ctx: StaffCtx): Promise<boolean> {
 /** Staff role AND a two-step verified (aal2) session. For staff read paths that do not need the privileged client. */
 export async function isStaffWithMfa(ctx: StaffCtx): Promise<boolean> {
   if (!staffSessionAllowed(aalFromClaims(ctx.claims), staffMfaRequired())) return false;
-  return isStaffUser(ctx);
+  if (!(await isStaffUser(ctx))) return false;
+  // F-07: the same session age and inactivity limits as requireStaffAccess.
+  try {
+    const { assertStaffSessionFresh } = await import("@/lib/staff-session.server");
+    await assertStaffSessionFresh(ctx.claims);
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 /** The caller's staff level, or null when not staff. */
@@ -53,10 +61,15 @@ export async function requireStaffAccess(ctx: StaffCtx, capability: StaffCapabil
   if (!(await isStaffUser(ctx))) throw new Error("Forbidden");
   // SEC-1: staff work needs two-step verification. Checked on the server from the verified JWT, never from the browser.
   if (!staffSessionAllowed(aalFromClaims(ctx.claims), staffMfaRequired())) throw new Error(MFA_REQUIRED_MESSAGE);
+  // F-07: staff sessions have an absolute lifetime (12 h from the last sign-in) and a server-side inactivity limit
+  // (15 min, per session id), checked on every staff call; a token without sign-in time or session id is refused.
+  const { assertStaffSessionFresh } = await import("@/lib/staff-session.server");
+  await assertStaffSessionFresh(ctx.claims);
   if (capability !== "read") {
     const level = await staffLevelFor(ctx);
     if (!levelAllows(level, capability)) throw new Error(CAPABILITY_DENIED[capability]);
   }
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  return supabaseAdmin;
+  // F-08: staff writes carry the staff member's id (and request IP / user agent) into the audit trail.
+  const { actorAdminClient } = await import("@/lib/audit-actor.server");
+  return actorAdminClient(ctx.userId);
 }

@@ -42,11 +42,16 @@ export const acceptDealInvite = createServerFn({ method: "POST" })
     }
 
     const patch = deal.buyer_id ? { seller_id: context.userId } : { buyer_id: context.userId };
-    const { error: updateError } = await supabaseAdmin
+    // F-20: only fills a slot that is still empty, so two people opening the same link cannot overwrite each other.
+    const emptySlot = deal.buyer_id ? "seller_id" : "buyer_id";
+    const { data: joined, error: updateError } = await supabaseAdmin
       .from("deals")
       .update(patch)
-      .eq("id", deal.id);
+      .eq("id", deal.id)
+      .is(emptySlot, null)
+      .select("id");
     if (updateError) throw updateError;
+    if (!joined?.length) return { ok: false as const, reason: "already_joined" as const };
 
     await supabaseAdmin.from("deal_events").insert({
       deal_id: deal.id,

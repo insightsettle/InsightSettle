@@ -295,6 +295,34 @@
       "when": 1798025666974,
       "tag": "0041_0053_staff_aal2_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1798036353001,
+      "tag": "0042_0054_sec_money_races",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1798036353694,
+      "tag": "0043_0055_sec_identity_and_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798036354414,
+      "tag": "0044_0056_sec_audit_integrity",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1798036355061,
+      "tag": "0045_0057_sec_four_eyes_limits_cleanup",
+      "breakpoints": true
     }
   ]
 }

@@ -371,4 +371,85 @@ Migrations still apply cleanly on PostgreSQL fresh, over the round-1 files, over
 |---|---|
 | HIGH joined al/el stripping dropped real matches (Alexander/Aleksandr Lukashenko, Ilham Aliyev/Aliev, Alexis/Aleksis) | Tokens are no longer changed and the allow-list is gone. For a Latin token of 6+ letters starting with al/el, `tokenSimilarity` compares both forms (with and without the article) and keeps the higher score; the list pre-filter checks the same forms, so the provider still equals brute force. Alexander/Aleksandr Lukashenko 0.973 again (strong with the same DOB), Aliyev/Aliev 1.0, Alotaibi = Al-Otaibi and Alrashid = Al-Rashid still 1.0. Alan, Elias, Aldo, Elham, Alia, Alaa, Ali, Elsa and Alexei, Alfonso, Elijah, Almeida stay whole. |
 
-QA's differential test (now a permanent test, `src/lib/qa-round4/`): 7,200 subjects, 851,940 subject–entry pairs, 8,266 name matches (550 strong), 0 differences; 40 multi-subject calls, 0 differences; 30,000 near-threshold pairs, 0 differences. Calibration unchanged from round 3 (no DOB 1 hold, 292 alerts; SA/SA no DOB 20 holds, 273 alerts). Known trade-off kept from round 3: a Latin name whose article-less form equals a listed name (Elmira ≈ Mira, Alvarez ≈ Varez) scores as a match; it holds money only with the same date of birth (or nationality code plus a 3-token name).
+QA's differential test (now a permanent test, `src/lib/qa-round4/`): 7,200 subjects, 851,940 subject–entry pairs, 8,266 name matches (550 strong), 0 differences; 40 multi-subject calls, 0 differences; 30,000 near-threshold pairs, 0 differences. Calibration unchanged from round 3 (no DOB 1 hold, 292 alerts; SA/SA no DOB 20 holds, 273 alerts). Known trade-off kept from round 3: a Latin name whose article-less form equals a listed name (Elmira ≈ Mira, Alvarez ≈ Varez) scores as a match; it holds money only with a corroborating identifier or a long name: the same date of birth, OR a matching nationality code (names of 2+ tokens), OR a full same-script name of 3+ tokens.
+
+## Security review fixes (23 Dec 2026, branch `fix/security-review-findings`)
+
+Findings from the internal security review (F-xx numbers). Code and migration files only: **nothing applied to the hosted database, nothing published.** Moyasar stays test mode only; fees, D-66 margins and four-eyes rules are unchanged. MFA (F-01), security headers/CSP (F-06), AML and record retention are handled on the separate `feat/aml-and-mfa` branch.
+
+### Migrations (NOT applied) — apply in this order after merging
+1. `0042_0054_sec_money_races.sql` — one whole-deal / retention / milestone release, one ledger posting per transaction and account; locked `request_buyer_release`; one cancel function `aml_cancel_pending_deal` (0051's, extended with the staff mode); funding refused on a closed deal; `run_auto_release` locks the deal row and needs delivery evidence. Refuses to run if duplicates already exist (none on 23 Dec).
+2. `0043_0055_sec_identity_and_grants.sql` — server-only `account_type`, identity fields locked once verified, column-level profile grants, KYB-backed "verified business", legacy deal/term/KYC direct-write policies dropped, `has_role` no longer answers about other users, trigger functions not callable through the API, TRUNCATE/TRIGGER/REFERENCES and anon writes revoked, bucket size/type limits.
+3. `0044_0056_sec_audit_integrity.sql` — actor/IP/user agent on audit rows, ID numbers and IBANs masked (existing rows redacted once), `audit_logs` / `ledger_entries` / `tax_invoices` / `finance_records` append-only, audit triggers on the tables that had none.
+4. `0045_0057_sec_four_eyes_limits_cleanup.sql` — fee-waiver and settlement proposals, per-user rate limit, party message guard, `ad_media_jobs` dropped and `ad-media` bucket private, `sec_cron_secret_to_vault()`.
+
+After merging main (PR #3, journal idx 38–41 = 0050–0053) these are journal idx 42–45 (`0042_0054_…` to `0045_0057_…`, newer timestamps); `drizzle-kit check` passes. Apply after 0050–0053.
+
+After applying, check: `deal_transactions_one_deal_release` and `ledger_entries_one_posting` exist; no policy `deals_insert_party` / `kyc_documents_insert_own`; `has_function_privilege('authenticated','public.request_buyer_release(uuid,uuid,numeric,numeric,text,text,text,text)','execute')` is false; a test UPDATE on `audit_logs` is refused.
+
+### Behaviour changes to know
+| Area | Change |
+|---|---|
+| Buyer release (web + `/api/v1/release`) | Idempotent: key `<ref>-RELEASE-BUYER-<attempt>`; a repeated or concurrent request returns the existing release ("already recorded — no second payout"). |
+| Cancelling an unpaid deal | Refused while a payment is being confirmed. A payment confirmed on a deal that was closed meanwhile does not reopen it: it is recorded and staff are alerted for a refund review. |
+| Automatic release (F-16) | Still after the agreed inspection period, still skipped for disputes, cancellation reviews and frozen deals, **and now only with delivery evidence**: a carrier tracking number recorded with the shipment, or a "Proof of delivery" / "Shipping document" uploaded by the seller. A delivery confirmed by the seller alone is labelled "declared by the seller" and the funds wait for the buyer's confirmation (or a dispute). Milestone and retention auto-release rules are unchanged. |
+| Business status (F-03) | Members can no longer choose "Business". The account type becomes business when staff approve the business details (KYB). Partner API and auction organising need verified KYC **and** approved KYB. The existing demo auction organiser and the existing partner account owner have no approved KYB: verify their business details in the console before using those flows. |
+| Identity (F-04) | Once verified, name, ID type/number, date of birth, nationality, country and address are locked; "Request re-verification" returns the status to pending and alerts staff. |
+| KYC documents (F-05) | Recorded and reviewed through server functions (support level or higher); reviewers cannot review their own documents. |
+| Fee offers (F-12) | A special fee offer is a proposal; it applies only after a second, independent admin approves it in Finance › Operations & approvals (proposer can never approve; `assertIndependentApprover`). Removing an offer applies at once. With a connected provider, staff confirmation of a payout or refund also becomes a proposal. |
+| Party messages (F-14) | Notification titles come from fixed templates; the party's words appear only as a quote labelled "Written by the buyer/seller, not by Insight". Staff alerts only for evidence and help requests; 20 notices per 10 minutes per deal and user. Chat messages from parties are always stored as party messages under the profile name. |
+| AI endpoints (F-15) | Dispute analysis and document review need a deal the caller is a party to (or staff); 10 requests per hour per user (staff risk review: 30). |
+| Sessions (F-07) | The app signs out after 15 min of inactivity for staff and 30 min for members, and after 12 h (staff) / 7 days (members) from the last sign-in; staff server calls refuse sessions older than 12 h. "Sign out of all devices" added. |
+| Audit (F-08/F-09) | Staff writes carry the staff member's id (header trusted only on service-role requests), IP and user agent. Audit, ledger, invoice and finance tables are append-only; corrections are new rows. A future retention purge must set `insight.retention_purge = on` inside a service-only function. |
+| Dependencies (F-13) | zod 4.6.7, vite 8.1.7, seroval 1.6.12, undici 7.30.5, dompurify 3.5.2. |
+
+### Data shared with the AI provider (F-15)
+Dispute analysis sends the deal reference, the dispute description, the desired outcome and evidence file names/sizes; document review sends the deal summary, notes and up to 4 uploaded documents (contracts, identity papers if the member attaches them); the staff risk review sends up to 25 deal summaries with messages. All go through the Lovable AI Gateway to the OpenAI model `openai/gpt-6-astra` with `store: false`. The gateway's and OpenAI's processing region and retention terms are not confirmed; they belong in the privacy notice and the DPA before the bank review.
+
+### Settings the founder must change (dashboard, not code)
+- **Auth › Sessions** (Supabase / Lovable Cloud): *Time-box user sessions* 12 h (the platform setting applies to all users; the app adds the 7-day member limit and the 15/30-minute inactivity limits), *Inactivity timeout* 30 min. Then revoke existing sessions (226 open, oldest from September).
+- **Auth › Passwords** (F-29): minimum length 12, leaked-password protection on; confirm the sign-in rate limits.
+- **Cron secret** (F-23): rotate `LOVABLE_CRON_SECRET`, then in the SQL editor `select vault.create_secret('<new secret>', 'insight_cron_secret'); select public.sec_cron_secret_to_vault();` and confirm `cron.job.command` no longer contains the bearer value. If Lovable later rewrites its managed cron jobs, run the function again.
+- **Storage**: the `ad-media` bucket becomes private (0057); delete its 59 files if the ad no longer needs them.
+- **KYB**: approve the business details of the demo auction organiser and the partner account owner if those demos must keep working.
+
+### Tests
+New: `sec-money-races.test.ts` (PGlite + real PostgreSQL sessions when `RELEASE_RACE_DATABASE_URL` is set: two buyer releases at once, buyer release vs automatic release, cancel vs funding, delivery evidence), `money-guards.test.ts`, `delivery-evidence.test.ts`, `sec-identity.test.ts`, `sec-audit.test.ts`, `sec-four-eyes.test.ts`, `session-policy.test.ts`.
+
+### QA round 1 fixes (23 Dec 2026)
+| Item | Fix |
+|---|---|
+| M1 payout redirect | Any signed-in caller (staff included) who changes IBAN, holder name, currency or country resets `verified`; nobody verifies from the browser; the admin branches of `pa_upd` / `bp_upd` are removed. Only the server verifies (`verifyPayoutAccount` / `verifyBusinessProfile`, audited). There is no staff edit path for a member's bank details; one would need a new four-eyes server function. |
+| M2 evidence videos | `deal-files` accepts MP4, MOV, WebM and GIF; bucket ceiling 100 MB; the app keeps documents and images at 10 MB (`src/lib/upload-policy.ts`, same list as the migration). |
+| M3 inactivity | The browser checks the stored activity time before recording new activity (a fresh sign-in is never idle); staff expiry signs out every session (`scope: global`); the server tracks staff inactivity per session id (`sec_staff_session_touch`, 15 min) and refuses staff tokens without a sign-in time or session id. |
+| L1 | A tracking value needs at least 6 letters or digits to count as delivery evidence. |
+| L2 | A failed automatic release is retried on the next run with key `<ref>-RELEASE-AUTO-<n>`. |
+| L3 | No admin bypass for protected profile fields; `profiles_update_staff` dropped. Staff changes go through server functions. |
+| L4 | Dates of birth, registration and tax numbers are masked as well; every masked value gets a keyed hash (`<key>_hash`, SHA-256 over a pepper and the value). The pepper is a random value in the service-only `sec_audit_secret` table, or the Vault secret `insight_audit_pepper` when it exists. It protects audit readers from the raw values; anyone with database admin access can still read the pepper. |
+| L5 | At most one open money proposal per item; if the follow-up after an approval fails, the approval stays recorded and the item appears under "Approved, not yet applied" with a Retry button. |
+| L6 | A payment confirmed on a closed deal can be refunded with a `refund_proposal` (console deal page › Payment records); the refund row is created in the same transaction as the independent approval. |
+| L7 | The revoke targets `partner_deal_snapshot(deals)` (guarded). |
+| L8 | `sec_cron_secret_to_vault` is not executable by `service_role`; run it in the SQL editor. Lovable may regenerate its managed cron jobs with a plaintext secret: check `cron.job` and run the function again after such a change. |
+| L9 | Partner API and mobile API 400 errors keep the `{ path, message }` shape and the zod 3 wording (`src/lib/zod-legacy.ts`); `request_buyer_release` re-checks `frozen` under the lock. |
+
+### Merge with PR #3 (23 Dec 2026)
+| Item | Result |
+|---|---|
+| Migrations | Regenerated as journal idx 42–45: `0042_0054_sec_money_races`, `0043_0055_sec_identity_and_grants`, `0044_0056_sec_audit_integrity`, `0045_0057_sec_four_eyes_limits_cleanup`. Apply order on the hosted database: 0050, 0051, 0052, 0053 (PR #3), then 0054, 0055, 0056, 0057. |
+| `finance_append_record` | 0057 keeps 0050's `compliance_settings_proposal` (kind and the platform_settings branch) and adds the fee, settlement and refund proposals; the kind constraint uses 0050's NOT VALID technique. |
+| `run_auto_release` | 0054 keeps 0051's `aml_deal_auto_release_blocked` skip and runs each deal in its own sub-transaction (a failing deal is logged and skipped, the run continues). 0051's guard on automatic releases now matches the retry keys too (`LIKE '%-RELEASE-AUTO%'`); releases without an actor were already covered. |
+| Cancel | One function, `aml_cancel_pending_deal(deal, actor, refund_key, note, staff default false)`: deal and funding rows locked, payment in progress refuses ("Funding in progress…"), staff mode refuses any recorded payment, AML-frozen refund returns `refund_frozen` with the deal unchanged, otherwise cancel + one refund per confirmed funding. `cancel_unfunded_deal` is dropped. Party, staff and partner cancels all use it through `cancelUnfundedDeal`. |
+| Identity | `nationality_code` is locked with the other identity fields once verified, is in the member's column grant while editable, and the nationality select is disabled on the form once verified. 0051's rescreen trigger is unchanged. PR #3's server-only KYC review trigger and this branch's removal of the browser KYC policies both stay; staff review uses PR #3's `staffReviewKycDocument` (this branch's duplicate was removed). |
+| Refund vs release (QA R4-Lb2) | Settlement moves a deal out of `pending_funding` only from `pending_funding` (whole deal and upfront milestones); a confirmed payment that finds the deal closed is recorded and sent to a refund review. `cancelled` and `refunded` are final in the database (`sec_terminal_deal_status`), and a refund on a closed deal leaves its status unchanged. A whole-deal release is refused while a non-failed whole-deal refund exists, or on a cancelled, refunded or rejected deal, except the release of the same dispute decision (`sec_guard_release_vs_refund`). Tests: R4-Lb2 port and QA's c1/c2/c3 two-session scenarios on real PostgreSQL. |
+| New tables | `sec_rate_limit_events`, `sec_staff_sessions`, `sec_audit_secret` get 0053's restrictive staff policy (they have no permissive policy: service only). |
+| AML names | Optional tightening done: an article-stripped form is compared only against an article-less token, both with 4+ letters, and counts only as an exact stem (similarity ≥ 0.97, or the same consonant skeleton across scripts). Alotaibi = Al-Otaibi, Aleksandr ≈ Alexander and Aliyev ≈ Aliev still match; Almeida ≈ Medina and Alfonso ≈ Fonseca no longer match through the article. An identical stem (Alford = Ford) still matches, like Elmira ≈ Mira. The pre-filter mirrors the rule: QA4 differential 0 differences (7,200 subjects, 8,013 name matches, 536 strong; 40 multi-subject calls; 30,000 near-threshold pairs). Calibration unchanged. |
+| zod 4 | The AML currency map uses `z.partialRecord` (zod 4 records with enum keys are exhaustive). |
+
+### Final QA (23 Dec 2026)
+| Item | Fix |
+|---|---|
+| L1 refused proposal shown as "needs migration" | Only a missing function (`PGRST202` / `42883`) or a `finance_records_kind_check` violation (`23514`) shows the migration notice; every other database refusal is shown as written (`proposalErrorMessage`). |
+| L2 auto-release after a freeze | `run_auto_release` re-checks `status = 'delivered' and not frozen and auto_release_enabled` under the deal row lock for every deal (auction deals too) and skips the deal otherwise. A new guard (`sec_guard_auto_release_frozen`, 0054) refuses any release without an actor (auto-release run, milestone auto-release, retention release) while the deal is frozen, reading the deal row FOR SHARE, so a freeze being committed wins. QA's two-session repro: `auto-release started=0`, no release. |
+
+### Not fixed here (listed for follow-up)
+F-17 antivirus scanning and server-side content sniffing; F-18 DNS-resolution check for partner webhooks; F-22 CAPTCHA and IP rate limits on public forms; F-24 longer deal references; F-25 credential AAD and key versioning; F-26 contracted FX source; F-27 `.env` is tracked (publishable values only; untracking it could break the Lovable build) and `main.dart.js` is committed; F-28 journal reconciliation for the older untracked migrations; column encryption of `id_number` / `iban`.

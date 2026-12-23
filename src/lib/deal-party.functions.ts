@@ -202,8 +202,19 @@ export async function confirmDeliveryAs(userId: string, data: { dealId: string }
       .eq("id", deal.id)
       .in("status", ["held", "under_review"]);
     if (error) throw error;
-    await record(admin, notify, deal.id, context.userId, deal.status === "under_review" ? "Seller resubmitted the delivery — a new full inspection period started" : "Seller confirmed delivery", `Buyer inspection period ends ${autoRelease.toISOString().slice(0, 10)}`);
-    return { ok: true };
+    // F-16: the seller's word alone never starts an automatic payout. Automatic release after the inspection period
+    // needs delivery evidence (tracking recorded with the shipment, or a proof-of-delivery / shipping document from the
+    // seller; checked again by run_auto_release, 0054). Without it the funds wait for the buyer's confirmation.
+    const { hasDeliveryEvidence } = await import("@/lib/delivery-evidence");
+    const { data: files } = await admin.from("deal_attachments").select("category, uploaded_by").eq("deal_id", deal.id);
+    const evidence = hasDeliveryEvidence(deal, files ?? []);
+    const ends = autoRelease.toISOString().slice(0, 10);
+    await record(admin, notify, deal.id, context.userId,
+      deal.status === "under_review" ? "Seller resubmitted the delivery — a new full inspection period started" : "Seller confirmed delivery (declared by the seller)",
+      evidence
+        ? `Delivery evidence is on file. Buyer inspection period ends ${ends}; funds are released automatically then unless the buyer raises a problem.`
+        : `No delivery evidence yet (tracking or proof of delivery). Buyer inspection period ends ${ends}; funds are released only when the buyer confirms receipt, or automatically once the seller adds delivery evidence.`);
+    return { ok: true, deliveryEvidence: evidence };
 }
 
 export const requestRevision = createServerFn({ method: "POST" })

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: { privileged: true } }));
+// Session age / inactivity (PR #4, F-07) is tested in session-policy.test.ts; here only the two-step rule is under test.
+vi.mock("@/lib/staff-session.server", () => ({ assertStaffSessionFresh: async () => {} }));
 
 import {
   aalFromClaims, cleanTotpCode, customerMfaState, customerStepUpRequired, MFA_REQUIRED_MESSAGE, mfaResetStep, releaseNeedsMfa, staffMfaRequiredFromEnv, staffMfaState, staffSessionAllowed,

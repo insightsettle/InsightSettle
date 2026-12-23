@@ -46,11 +46,11 @@ export async function validateAuctionLeg(admin: any, tx: any, deal: any, b: FeeB
 }
 
 export async function settleAuctionLeg(admin: any, tx: any, deal: any, account: string, ref: string) {
-  const { error } = await admin.from('ledger_entries').insert([
+  const { postLedgerOnce } = await import('./money-guards.server');
+  await postLedgerOnce(admin, [
     { deal_id: deal.id, transaction_id: tx.id, reference: ref, account: 'escrow_held', debit: Number(tx.amount), credit: 0, currency: tx.currency },
     { deal_id: deal.id, transaction_id: tx.id, reference: ref, account, debit: 0, credit: Number(tx.amount), currency: tx.currency },
   ]);
-  if (error) throw error;
   const { data: transactions, error: txError } = await admin.from('deal_transactions').select('*').eq('deal_id', deal.id).in('kind', ['release','refund']);
   if (txError) throw txError;
   const relevant = (transactions ?? []).filter((t: any) => tx.auction_dispute_id ? t.auction_dispute_id === tx.auction_dispute_id : t.payout_split_id);

@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { recordKycDocument } from "@/lib/kyc.functions";
 
 export type KycDocument = {
   id: string;
@@ -39,13 +40,8 @@ export async function uploadKycDocument(file: File, docType: string) {
   const upload = await supabase.storage.from("kyc-documents").upload(path, file, { upsert: false });
   if (upload.error) throw upload.error;
 
-  const { error } = await supabase.from("kyc_documents").insert({
-    user_id: uid,
-    doc_type: docType,
-    file_path: path,
-    file_name: safeName,
-  });
-  if (error) throw error;
+  // F-05: the document row is written by the server (always pending), never directly from the browser.
+  await recordKycDocument({ data: { docType, filePath: path, fileName: safeName } });
 }
 
 /**

@@ -14,32 +14,21 @@ const inputSchema = z.object({
     .max(8),
 });
 
-async function requireUser(request: Request) {
-  const h = request.headers.get("authorization") ?? "";
-  const token = h.startsWith("Bearer ") ? h.slice(7) : "";
-  if (!token) return null;
-  const { createClient } = await import("@supabase/supabase-js");
-  const key = process.env["SUPABASE_PUBLISHABLE_KEY"]!;
-  const sb = createClient(process.env["SUPABASE_URL"]!, key, {
-    auth: { storage: undefined, persistSession: false, autoRefreshToken: false },
-  });
-  const { data, error } = await sb.auth.getClaims(token);
-  return error || !data?.claims?.sub ? null : data.claims.sub;
-}
-
 export const Route = createFileRoute("/api/dispute-analysis")({
   server: {
     handlers: {
       POST: async ({ request }) => {
         try {
-          if (!(await requireUser(request)))
-            return Response.json({ error: "Please sign in to continue." }, { status: 401 });
           const parsed = inputSchema.safeParse(await request.json());
           if (!parsed.success)
             return Response.json(
               { error: "Please provide at least 30 characters and valid evidence files." },
               { status: 400 },
             );
+          // F-15: signed in, party to this deal (or staff), and within the hourly AI quota.
+          const { guardAiRequest } = await import("@/lib/ai-guard.server");
+          const guard = await guardAiRequest(request, { dealId: parsed.data.dealId, bucket: "dispute-analysis" });
+          if (!guard.ok) return guard.response;
           const key = process.env["LOVABLE_API_KEY"];
           if (!key)
             return Response.json({ error: "AI analysis is not configured." }, { status: 401 });

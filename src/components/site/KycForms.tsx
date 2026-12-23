@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
 import { gccCountries } from "@/lib/deals";
+import { requestReverification } from "@/lib/kyc.functions";
 import { countryName, countryOptions } from "@/lib/countries";
 import { useLocale } from "@/lib/locale";
 
@@ -58,48 +59,49 @@ export function PersonalDetailsCard() {
         id_number: q.data.id_number ?? "",
         address: q.data.address ?? "",
         country: q.data.country ?? "SA",
-        account_type: q.data.account_type ?? "individual",
       });
   }, [q.data]);
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
+  // F-04: verified identity details are locked; changing them starts a re-verification.
+  const verified = q.data?.verification_status === "verified";
+  const [reason, setReason] = useState("");
+  const accountType = q.data?.account_type === "business" ? "Business (verified by Insight)" : "Individual";
 
   return (
     <Card className="mt-4">
       <CardContent className="p-6">
         <h2 className="font-bold">Personal details</h2>
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
-          <Field id="fn" label="Full name (as on ID)"><Input id="fn" value={f["full_name"] ?? ""} onChange={set("full_name")} /></Field>
+          <Field id="fn" label="Full name (as on ID)"><Input id="fn" disabled={verified} value={f["full_name"] ?? ""} onChange={set("full_name")} /></Field>
           <Field id="ph" label="Mobile (+966…)"><Input id="ph" dir="ltr" value={f["phone"] ?? ""} onChange={set("phone")} /></Field>
           <Field id="nat" label="Nationality">
             {/* An ISO country code (screening compares it with list entries); residence is asked separately below. */}
-            <select id="nat" className={sel} value={f["nationality_code"] ?? ""} onChange={(e) => setF({ ...f, nationality_code: e.target.value, nationality: e.target.value ? countryName(e.target.value, "en") : "" })}>
+            <select id="nat" className={sel} disabled={verified} value={f["nationality_code"] ?? ""} onChange={(e) => setF({ ...f, nationality_code: e.target.value, nationality: e.target.value ? countryName(e.target.value, "en") : "" })}>
               <option value="">{locale === "ar" ? "اختر الجنسية" : "Choose nationality"}</option>
               {countryOptions(locale).map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
             </select>
           </Field>
-          <Field id="dob" label="Date of birth"><Input id="dob" type="date" value={f["date_of_birth"] ?? ""} onChange={set("date_of_birth")} /></Field>
+          <Field id="dob" label="Date of birth"><Input id="dob" type="date" disabled={verified} value={f["date_of_birth"] ?? ""} onChange={set("date_of_birth")} /></Field>
           <Field id="idt" label="ID type">
-            <select id="idt" className={sel} value={f["id_type"] ?? "national_id"} onChange={set("id_type")}>
+            <select id="idt" className={sel} disabled={verified} value={f["id_type"] ?? "national_id"} onChange={set("id_type")}>
               <option value="national_id">National ID</option>
               <option value="iqama">Iqama (residence)</option>
               <option value="passport">Passport</option>
               <option value="gcc_id">GCC ID</option>
             </select>
           </Field>
-          <Field id="idn" label="ID number"><Input id="idn" dir="ltr" value={f["id_number"] ?? ""} onChange={set("id_number")} /></Field>
+          <Field id="idn" label="ID number"><Input id="idn" dir="ltr" disabled={verified} value={f["id_number"] ?? ""} onChange={set("id_number")} /></Field>
           <Field id="ctry" label="Country of residence">
-            <select id="ctry" className={sel} value={f["country"] ?? "SA"} onChange={set("country")}>
+            <select id="ctry" className={sel} disabled={verified} value={f["country"] ?? "SA"} onChange={set("country")}>
               {gccCountries.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
             </select>
           </Field>
           <Field id="acct" label="Account type">
-            <select id="acct" className={sel} value={f["account_type"] ?? "individual"} onChange={set("account_type")}>
-              <option value="individual">Individual</option>
-              <option value="business">Business</option>
-            </select>
+            <Input id="acct" value={accountType} readOnly disabled />
+            <p className="text-xs text-muted-foreground">Set by Insight when your business details are verified.</p>
           </Field>
           <div className="sm:col-span-2">
-            <Field id="addr" label="Address"><Input id="addr" value={f["address"] ?? ""} onChange={set("address")} /></Field>
+            <Field id="addr" label="Address"><Input id="addr" disabled={verified} value={f["address"] ?? ""} onChange={set("address")} /></Field>
           </div>
         </div>
         <Button
@@ -107,7 +109,11 @@ export function PersonalDetailsCard() {
           onClick={async () => {
             const phoneOk = !f["phone"] || /^\+9(66|71|73|74|65|68)\d{7,9}$/.test((f["phone"] ?? "").replace(/\s+/g, ""));
             if (!phoneOk) return setMsg("Enter a GCC mobile number starting with +966, +971, +973, +974, +965 or +968.");
-            const { error } = await db.from("profiles").update({ ...f, date_of_birth: f["date_of_birth"] || null, nationality_code: f["nationality_code"] || null }).eq("id", uid);
+            // Identity fields are sent only while they can still change; the account type is never sent (server-only).
+            const identity = ["full_name", "nationality", "nationality_code", "date_of_birth", "id_type", "id_number", "address", "country"];
+            const patch = verified ? { phone: f["phone"] } : { ...f, date_of_birth: f["date_of_birth"] || null, nationality_code: f["nationality_code"] || null };
+            if (verified) identity.forEach((k) => delete (patch as Record<string, unknown>)[k]);
+            const { error } = await db.from("profiles").update(patch).eq("id", uid);
             setMsg(error ? error.message : "Saved.");
             qc.invalidateQueries({ queryKey: ["kyc-profile"] });
             qc.invalidateQueries({ queryKey: ["account-steps"] });
@@ -116,6 +122,34 @@ export function PersonalDetailsCard() {
           Save details
         </Button>
         {msg && <p className="mt-2 text-sm text-muted-foreground">{msg}</p>}
+        {verified && (
+          <div className="mt-4 rounded-md border border-input p-4">
+            <p className="text-sm font-semibold">Your identity is verified</p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Name, ID, date of birth, nationality, country and address are locked. To change them, ask for re-verification:
+              your status returns to pending until the Insight team checks the new details.
+            </p>
+            <Input className="mt-3" aria-label="Reason for the change" placeholder="What needs to change, and why" value={reason} onChange={(e) => setReason(e.target.value)} />
+            <Button
+              className="mt-2"
+              variant="outline"
+              disabled={reason.trim().length < 5}
+              onClick={async () => {
+                try {
+                  await requestReverification({ data: { reason } });
+                  setMsg("Re-verification requested. You can now update your details and upload a new document.");
+                  setReason("");
+                } catch (e) {
+                  setMsg(e instanceof Error ? e.message : "The request could not be sent.");
+                }
+                qc.invalidateQueries({ queryKey: ["kyc-profile"] });
+                qc.invalidateQueries({ queryKey: ["account-steps"] });
+              }}
+            >
+              Request re-verification
+            </Button>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

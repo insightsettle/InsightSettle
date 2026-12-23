@@ -9,7 +9,7 @@
  *  - localListProvider: lists stored in aml_list_entries, uploaded by staff as CSV (audited).
  *  - externalVendorStub: placeholder for a future commercial screening vendor adapter; NOT CONNECTED, never reports clear.
  */
-import { articleVariant, hasArabic, jaroWinkler, matchTokens, nameTokens, normalizeName, skeleton } from "./normalize";
+import { ARTICLE_STEM_EXACT, articleVariant, hasArabic, jaroWinkler, matchTokens, nameTokens, normalizeName, skeleton } from "./normalize";
 
 export const LIST_CATEGORIES = ["sanctions", "pep", "internal_watchlist", "high_risk_country"] as const;
 export type ListCategory = (typeof LIST_CATEGORIES)[number];
@@ -137,11 +137,20 @@ function jwUpperBound(a: string, ma: number, da: number, b: string, mb: number, 
  * coverage every strength needs; a variant that passes is scored in full by matchTokens.
  */
 function similarAtLeast(a: IndexedToken, b: IndexedToken, min: number): boolean {
-  // tokenSimilarity is the best over both forms of each token (articleVariant): any pair reaching min is enough.
+  // Mirrors tokenSimilarity: the direct forms, plus a stripped form only against an article-less token (strippedSimilarity).
   if (formAtLeast(a, b, min)) return true;
-  if (a.alt && formAtLeast(a.alt, b, min)) return true;
-  if (b.alt && formAtLeast(a, b.alt, min)) return true;
-  return !!(a.alt && b.alt && formAtLeast(a.alt, b.alt, min));
+  if (a.alt && !b.alt && strippedAtLeast(a.alt, b, min)) return true;
+  return !!(b.alt && !a.alt && strippedAtLeast(b.alt, a, min));
+}
+
+/** strippedSimilarity(stem, other) >= min, evaluated lazily (same rules: 4+ letters, exact stem or identical skeleton). */
+function strippedAtLeast(stem: IndexedToken, other: IndexedToken, min: number): boolean {
+  if (stem.t.length < 4 || other.t.length < 4) return false;
+  if (stem.ar === other.ar) return formAtLeast(stem, other, Math.max(min, ARTICLE_STEM_EXACT));
+  const sa = withSkeleton(stem).sk, sb = withSkeleton(other).sk;
+  if (!sa || sa !== sb) return false;
+  const cap = sa.length <= 2 ? 0.8 : sa.length === 3 ? 0.9 : 0.95;
+  return cap >= min;
 }
 
 /** baseTokenSimilarity(a, b) >= min, evaluated lazily. */

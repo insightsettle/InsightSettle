@@ -143,23 +143,30 @@ export const requestFundsRelease = createServerFn({ method: "POST" })
         message: 'Separate owner and organiser payouts submitted to the payment provider.' };
     }
 
-    const { data: tx, error } = await admin
-      .from("deal_transactions")
-      .insert({
-        deal_id: deal.id,
-        kind: "release",
-        ...(await releaseFigures(admin, deal)),
-        status: "processing",
-        provider: provider.id,
-        note: provider.notice,
-        created_by: context.userId,
-      })
-      .select()
-      .maybeSingle();
-    // The database guard (0048) refuses a release that races a cancellation approval.
-    if (error && /cancellation request/i.test(String(error.message ?? "")))
-      return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: RELEASE_PAUSED_MESSAGE };
-    if (error) throw error;
+    // F-02: one locked, idempotent call. A double click, a retry or a concurrent request (web, mobile API) gets the
+    // release that already exists; the database allows only one open or paid whole-deal release (0054).
+    const { createBuyerRelease } = await import("./money-guards.server");
+    let tx: { id: string; status: string; replayed: boolean };
+    try {
+      tx = await createBuyerRelease(admin, {
+        dealId: deal.id, ref: deal.ref, actorId: context.userId, ...(await releaseFigures(admin, deal)),
+        provider: provider.id, note: provider.notice ?? null,
+      });
+    } catch (error: any) {
+      // The database guard (0048) refuses a release that races a cancellation approval.
+      if (/cancellation request/i.test(String(error?.message ?? "")))
+        return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: RELEASE_PAUSED_MESSAGE };
+      if (/on hold by Insight/i.test(String(error?.message ?? "")))
+        return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: "This deal is on hold by Insight, so funds cannot be released now. Contact support." };
+      if (/only be released while/i.test(String(error?.message ?? "")))
+        return { ok: false, status: "failed", provider: provider.id, providerLabel: provider.label, message: "Funds can only be released while they are protected in escrow." };
+      throw error;
+    }
+    if (tx.replayed)
+      return {
+        ok: true, status: tx.status, provider: provider.id, providerLabel: provider.label, transactionId: tx.id,
+        message: "This release is already recorded — no second payout was created.",
+      };
 
     await admin.from("deal_events").insert({
       deal_id: deal.id,
@@ -229,6 +236,15 @@ export const settleTransaction = createServerFn({ method: "POST" })
       const { data: tx } = await admin.from("deal_transactions").select("kind, status").eq("id", data.transactionId).maybeSingle();
       if (!tx || tx.kind !== "funding" || !["pending", "processing"].includes(tx.status))
         throw new Error("Only a pending funding can be declined with the testing tool.");
+    }
+    // F-12: with a connected provider, one staff member can no longer mark a payout or refund as paid on their own:
+    // the confirmation becomes a proposal that a second, independent admin approves (Finance › Operations & approvals).
+    if (provider.connected && data.outcome === "succeeded") {
+      const { data: tx } = await admin.from("deal_transactions").select("id, kind, deal_id, status").eq("id", data.transactionId).maybeSingle();
+      if (tx && ["release", "refund"].includes(tx.kind) && ["pending", "processing"].includes(tx.status)) {
+        const { proposeSettlement } = await import("@/lib/four-eyes-money.server");
+        return proposeSettlement(admin, context.userId, tx, { providerRef: data.providerRef ?? null, reason: data.reason ?? null });
+      }
     }
     return settleTransactionCore(admin, notify, { ...data, actorId: context.userId });
   });

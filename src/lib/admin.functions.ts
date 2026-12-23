@@ -88,7 +88,11 @@ export const setVerificationStatus = createServerFn({ method: "POST" })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
-    const admin = await assertStaff(context, "support");
+    const admin = (await assertStaff(context, "support")) as any;
+    if (data.userId === context.userId) throw new Error("You cannot change your own verification status. Ask another staff member.");
+    const { data: before, error: readError } = await admin.from("profiles").select("verification_status").eq("id", data.userId).maybeSingle();
+    if (readError) throw readError;
+    if (!before) throw new Error("Member not found.");
     if (data.status === "verified") {
       // AML: identity verification screens the person (and any business, authorised person and payout holder).
       const [{ screenBeforeVerification }, notify] = await Promise.all([import("./aml.server"), import("./notify.server")]);
@@ -99,6 +103,12 @@ export const setVerificationStatus = createServerFn({ method: "POST" })
       .update({ verification_status: data.status })
       .eq("id", data.userId);
     if (error) throw error;
+    // F-08: an explicit, attributed record of who changed a member's KYC status and when.
+    const { error: auditError } = await admin.from("audit_logs").insert({
+      user_id: context.userId, action: "KYC_STATUS_SET", entity: "profiles", entity_id: data.userId,
+      old_value: { verification_status: before.verification_status }, new_value: { verification_status: data.status },
+    });
+    if (auditError) throw auditError;
     return { ok: true };
   });
 
@@ -322,7 +332,16 @@ export const setFeeOverride = createServerFn({ method: "POST" })
         .parse(input),
   )
   .handler(async ({ data, context }) => {
-    const admin = await assertStaff(context, "finance");
+    const admin = (await assertStaff(context, "finance")) as any;
+    // F-12: a fee waiver needs a second, independent approver (maker-checker in finance_records). Removing an offer
+    // restores the standard fee and applies at once.
+    if (data.percent !== null || data.flat !== null) {
+      const { data: deal, error: dealError } = await admin.from("deals").select("id, ref, currency, status").eq("id", data.dealId).maybeSingle();
+      if (dealError) throw dealError;
+      if (!deal) throw new Error("Deal not found.");
+      const { proposeFeeOverride } = await import("@/lib/four-eyes-money.server");
+      return proposeFeeOverride(admin, context.userId, deal, data);
+    }
     const { error } = await admin
       .from("deals")
       .update({
@@ -342,7 +361,7 @@ export const setFeeOverride = createServerFn({ method: "POST" })
           : "Insight support applied a special fee offer",
       note: data.note,
     });
-    return { ok: true };
+    return { ok: true, pending: false };
   });
 
 export const postStaffMessage = createServerFn({ method: "POST" })

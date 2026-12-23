@@ -46,10 +46,14 @@ describe("L7: identity document review rules", () => {
 describe("N5: cancellation and the milestone dispute refund", () => {
   const src = readFileSync(new URL("./operations.functions.ts", import.meta.url), "utf8");
   it("cancelDeal uses the single locked database step and keeps the deal when the refund is frozen", () => {
-    const fn = src.slice(src.indexOf("export const cancelDeal"));
-    expect(fn).toMatch(/aml_cancel_pending_deal/);
+    // Since PR #4 the party, staff and partner cancel paths share cancelUnfundedDeal (money-guards.server.ts), which calls
+    // the single locked database function aml_cancel_pending_deal; no path cancels with a separate update.
+    const fn = src.slice(src.indexOf("export const cancelDeal"), src.indexOf("export const", src.indexOf("export const cancelDeal") + 10));
+    const guards = readFileSync(new URL("./money-guards.server.ts", import.meta.url), "utf8");
+    expect(fn).toMatch(/cancelUnfundedDeal/);
+    expect(guards).toMatch(/rpc\("aml_cancel_pending_deal"/);
     expect(fn).toMatch(/refund_frozen/);
-    expect(fn.indexOf("aml_cancel_pending_deal")).toBeLessThan(fn.indexOf('update({ status: "cancelled"'));
+    expect(fn).not.toMatch(/update\(\{ status: "cancelled"/);
   });
   it("the milestone dispute refund no longer dereferences a missing row", () => {
     expect(src).toMatch(/if \(refundError \|\| !r\) throw new Error/);

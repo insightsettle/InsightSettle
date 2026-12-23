@@ -147,11 +147,9 @@ async function writeLedgerAndInvoice(admin: any, tx: any, ref: string) {
       { account: tx.kind === "release" ? "supplier_payable" : "buyer_refund_payable", debit: 0, credit: amt, currency: tx.currency },
     ];
   }
-  await admin.from("ledger_entries").insert(
-    rows
-      .filter((r) => r.debit !== 0 || r.credit !== 0)
-      .map((r) => ({ ...r, deal_id: tx.deal_id, transaction_id: tx.id, reference: ref })),
-  );
+  // F-02: one posting per transaction; a repeated settlement never credits the ledger twice.
+  const { postLedgerOnce } = await import("@/lib/money-guards.server");
+  await postLedgerOnce(admin, rows.map((r) => ({ ...r, deal_id: tx.deal_id, transaction_id: tx.id, reference: ref })));
 }
 
 export const SIMULATED_CONFIRMATION = "Confirmed by the payment provider (simulated)";
@@ -224,6 +222,11 @@ export async function settleTransactionCore(admin: any, notify: any, data: Settl
     .eq("id", tx.deal_id)
     .maybeSingle();
 
+  // F-11: a payment confirmed on a deal that was cancelled (or otherwise closed) meanwhile must not reopen the deal.
+  // The money is recorded (ledger below) and Insight is asked to review the refund; the deal status stays as it is.
+  const { CLOSED_FOR_FUNDING } = await import("@/lib/money-guards.server");
+  const fundingOnClosedDeal = data.outcome === "succeeded" && tx.kind === "funding" && !!deal && CLOSED_FOR_FUNDING.includes(deal.status);
+
   const ref = data.providerRef ?? tx.id;
   let newStatus: string | null = null;
   let milestoneHandled = false;
@@ -243,14 +246,48 @@ export async function settleTransactionCore(admin: any, notify: any, data: Settl
   }
   // A staff decision may already have set the final outcome (e.g. a partial refund); do not overwrite it.
   const finalStatuses = ["released", "refunded", "partially_refunded"];
+  // F-11 / QA R4-Lb2: a confirmed payment on a deal that was closed meanwhile is recorded and sent to a refund review; the
+  // deal is never revived. Used when the deal was already closed when read, and when the guarded update below finds it so.
+  const closedDealFunding = async (status: string) => {
+    await writeLedgerAndInvoice(admin, tx, ref);
+    await admin.from("deal_events").insert({
+      deal_id: tx.deal_id, actor_id: null,
+      title: "Payment confirmed after the deal was closed — refund review needed",
+      note: `Deal status ${status}; the payment was recorded and must be refunded through Insight's review.`,
+    });
+    await notify.notifyUsers(admin, {
+      dealId: tx.deal_id, title: `Refund review needed — ${deal?.ref ?? ""}`.trim(), kind: "payment",
+      body: `A payment was confirmed on a deal that is ${status}. Review and refund it.`,
+      recipients: await notify.staffUserIds(admin),
+    });
+    return { ok: true, status: data.outcome, dealStatus: status as string | null };
+  };
+  if (fundingOnClosedDeal && deal) return closedDealFunding(deal.status);
+  let dealStatusDone = false;
   if (newStatus === "held" && deal) {
+    // The deal moves out of pending_funding only from pending_funding (conditioned on that status in the database).
     const { markMilestonesFunded } = await import("@/lib/milestones.server");
-    if (await markMilestonesFunded(admin, deal.id)) {
+    const milestones = await markMilestonesFunded(admin, deal.id);
+    if (milestones === "funded") {
       await writeLedgerAndInvoice(admin, tx, ref);
       newStatus = "in_progress";
+    } else {
+      let moved: { id: string }[] = [];
+      if (milestones === "none") {
+        const { data: rows } = await admin.from("deals").update({ status: "held" }).eq("id", deal.id).eq("status", "pending_funding").select("id");
+        moved = (rows ?? []) as { id: string }[];
+      }
+      if (!moved.length) {
+        const { data: now } = await admin.from("deals").select("status").eq("id", deal.id).maybeSingle();
+        const current = String(now?.status ?? deal.status);
+        if (CLOSED_FOR_FUNDING.includes(current)) return closedDealFunding(current);
+      }
+      dealStatusDone = true;
     }
   }
-  if (!auctionDeal && newStatus && newStatus !== "in_progress" && deal && !(tx.kind !== "funding" && finalStatuses.includes(deal.status))) {
+  // Closed deals keep their status: a refund on a cancelled deal does not turn it into "refunded" (terminal statuses, 0054).
+  const keepStatus = [...finalStatuses, "cancelled", "rejected", "completed"];
+  if (!auctionDeal && !dealStatusDone && newStatus && newStatus !== "in_progress" && newStatus !== "held" && deal && !(tx.kind !== "funding" && keepStatus.includes(deal.status))) {
     await admin
       .from("deals")
       .update({

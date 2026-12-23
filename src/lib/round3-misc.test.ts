@@ -33,7 +33,8 @@ describe("L-b: cancelDeal confirms every refund the locked step recorded", () =>
   it("uses refund_ids (one refund per confirmed funding)", () => {
     const src = readFileSync(new URL("./operations.functions.ts", import.meta.url), "utf8");
     const fn = src.slice(src.indexOf("export const cancelDeal"));
-    expect(fn).toMatch(/result\.refund_ids\?\.length \? result\.refund_ids/);
+    const guards = readFileSync(new URL("./money-guards.server.ts", import.meta.url), "utf8");
+    expect(guards).toMatch(/row\?\.refund_ids\?\.length \? row\.refund_ids/);
     expect(fn).toMatch(/simConfirm\(db, notify, refundIds\)/);
   });
 });

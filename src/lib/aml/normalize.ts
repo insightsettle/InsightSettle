@@ -38,8 +38,8 @@ export function nameTokens(raw: string): string[] {
 /**
  * A Latin token that may carry a joined article ("Alotaibi", "Alrashid", "Elsayed"): its form without "al"/"el" when at
  * least 4 letters remain, else null. The token itself is never changed (Alexander, Aliyev and Elijah stay whole); the
- * similarity of two tokens is the best over both forms of each (tokenSimilarity), so "Alotaibi" ≈ "Al-Otaibi" and
- * "Alexander" ≈ "Aleksandr" both match.
+ * similarity of two tokens also considers the stripped form against an article-less token, as an exact stem match only
+ * (tokenSimilarity / strippedSimilarity), so "Alotaibi" = "Al-Otaibi" while "Alexander" ≈ "Aleksandr" matches directly.
  */
 export function articleVariant(t: string): string | null {
   return t.length >= 6 && /^(al|el)[a-z]+$/.test(t) ? t.slice(2) : null;
@@ -99,10 +99,27 @@ export function jaroWinkler(a: string, b: string): number {
 export function tokenSimilarity(a: string, b: string): number {
   const va = articleVariant(a), vb = articleVariant(b);
   let best = baseTokenSimilarity(a, b);
-  if (va !== null) best = Math.max(best, baseTokenSimilarity(va, b));
-  if (vb !== null) best = Math.max(best, baseTokenSimilarity(a, vb));
-  if (va !== null && vb !== null) best = Math.max(best, baseTokenSimilarity(va, vb));
+  // The article-stripped form counts only against an article-less token (QA round 4 tightening), see strippedSimilarity.
+  if (va !== null && vb === null) best = Math.max(best, strippedSimilarity(va, b));
+  if (vb !== null && va === null) best = Math.max(best, strippedSimilarity(vb, a));
   return best;
+}
+
+/** An article-stripped comparison counts only as an exact stem match (same script) or an identical consonant skeleton. */
+export const ARTICLE_STEM_EXACT = 0.97;
+
+/**
+ * Similarity of an article-stripped stem ("Alotaibi" -> "otaibi") with an article-less token. Both must have at least 4
+ * letters, and the stem must match exactly: within one script a similarity of at least ARTICLE_STEM_EXACT, across scripts
+ * the same consonant skeleton (the value then stays capped by its length). Otherwise 0, so near-misses such as
+ * Almeida ~ Medina or Alfonso ~ Fonseca no longer become strong matches through the article.
+ */
+export function strippedSimilarity(stem: string, other: string): number {
+  if (stem.length < 4 || other.length < 4) return 0;
+  const s = baseTokenSimilarity(stem, other);
+  if (hasArabic(stem) === hasArabic(other)) return s >= ARTICLE_STEM_EXACT ? s : 0;
+  const ks = skeleton(stem);
+  return ks !== "" && ks === skeleton(other) ? s : 0;
 }
 
 /** tokenSimilarity of two single forms (no article variants). */

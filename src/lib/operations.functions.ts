@@ -313,55 +313,23 @@ export const cancelDeal = createServerFn({ method: "POST" })
       throw new Error("The item has shipped, so the deal can no longer be cancelled. Open a dispute instead.");
 
     if (deal.status === "pending_funding") {
-      // Cancel + refund in ONE locked database step (0051). If a confirmed compliance match freezes the refund, the deal
-      // is NOT cancelled (the money would otherwise be stuck) and staff are alerted. Falls back to the previous steps only
-      // while migration 0051 is not applied (then no refund can be frozen).
-      const atomic = await db.rpc("aml_cancel_pending_deal", { _deal: deal.id, _actor: context.userId, _refund_key: `${deal.ref}-REFUND-CANCEL`, _note: "Full refund after cancellation" });
-      const missing = atomic.error && /aml_cancel_pending_deal/.test(String(atomic.error.message ?? "")) && ["PGRST202", "42883"].includes(String(atomic.error.code ?? ""));
-      if (atomic.error && !missing) throw new Error(String(atomic.error.message ?? "The deal could not be cancelled."));
-      if (!missing) {
-        // One refund per confirmed funding (refund_ids); a funding still in progress makes the database refuse the cancel
-        // with "Funding in progress, try again in a few minutes" (shown as is).
-        const result = atomic.data as { status: "cancelled" | "refund_frozen"; refund_id?: string | null; refund_ids?: string[] | null };
-        if (result.status === "refund_frozen") {
-          await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Cancellation requested — paused for review", note: data.reason });
-          await notify.notifyUsers(db, { dealId: deal.id, title: `Cancellation paused for compliance review — ${deal.ref}`, body: "A party asked to cancel; the refund is frozen by a confirmed compliance match. Decide with the compliance officer (AML queue: refund only).", kind: "system", recipients: await notify.staffUserIds(db) });
-          const { MONEY_HOLD_MESSAGE } = await import("./aml/cases");
-          throw new Error(MONEY_HOLD_MESSAGE);
-        }
-        await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Deal cancelled", note: data.reason });
-        await notify.notifyDealParties(db, deal.id, { title: `Deal ${deal.ref} was cancelled`, body: data.reason, kind: "deal" });
-        const refundIds = result.refund_ids?.length ? result.refund_ids : result.refund_id ? [result.refund_id] : [];
-        if (refundIds.length) await simConfirm(db, notify, refundIds);
-        return { status: "cancelled" as const };
+      // F-11 + AML: cancel and refund in ONE locked database step (aml_cancel_pending_deal): the deal row and its funding
+      // rows are locked, a payment still being confirmed refuses the cancel, and a refund frozen by a confirmed compliance
+      // match leaves the deal as it is (staff are alerted).
+      const { cancelUnfundedDeal } = await import("@/lib/money-guards.server");
+      const result = await cancelUnfundedDeal(db, {
+        dealId: deal.id, ref: deal.ref, actorId: context.userId, staff: false, note: "Full refund after cancellation",
+      });
+      if (result.status === "refund_frozen") {
+        await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Cancellation requested — paused for review", note: data.reason });
+        await notify.notifyUsers(db, { dealId: deal.id, title: `Cancellation paused for compliance review — ${deal.ref}`, body: "A party asked to cancel; the refund is frozen by a confirmed compliance match. Decide with the compliance officer (AML queue: refund only).", kind: "system", recipients: await notify.staffUserIds(db) });
+        const { MONEY_HOLD_MESSAGE } = await import("./aml/cases");
+        throw new Error(MONEY_HOLD_MESSAGE);
       }
-      const { data: paid } = await db
-        .from("deal_transactions")
-        .select("id, amount, currency")
-        .eq("deal_id", deal.id)
-        .eq("kind", "funding")
-        .in("status", ["processing", "succeeded"])
-        .maybeSingle();
-      await db.from("deals").update({ status: "cancelled", cancelled_at: new Date().toISOString() }).eq("id", deal.id);
-      let refundId: string | null = null;
-      if (paid) {
-        const { data: created } = await db.from("deal_transactions").insert({
-          deal_id: deal.id,
-          kind: "refund",
-          amount: paid.amount,
-          currency: paid.currency,
-          status: "processing",
-          provider: "manual",
-          original_transaction_id: paid.id,
-          idempotency_key: `${deal.ref}-REFUND-CANCEL`,
-          note: "Full refund after cancellation",
-          created_by: context.userId,
-        }).select("id").maybeSingle();
-        refundId = created?.id ?? null;
-      }
+      const refundIds = result.refundIds;
       await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Deal cancelled", note: data.reason });
       await notify.notifyDealParties(db, deal.id, { title: `Deal ${deal.ref} was cancelled`, body: data.reason, kind: "deal" });
-      if (refundId) await simConfirm(db, notify, [refundId]);
+      if (refundIds.length) await simConfirm(db, notify, refundIds);
       return { status: "cancelled" as const };
     }
 
@@ -477,7 +445,9 @@ export const staffAction = createServerFn({ method: "POST" })
       if (deal.status !== "pending_funding") throw new Error("Staff can cancel only a deal that is still waiting for funding.");
       const { data: money } = await db.from("deal_transactions").select("id").eq("deal_id", deal.id).in("status", ["pending", "processing", "succeeded"]).limit(1);
       if (money?.length) throw new Error("This deal has a recorded payment. A funded deal is cancelled with a refund through the cancellation review (two staff approvals) after a party asks to cancel, or through a dispute decision.");
-      await db.from("deals").update({ status: "cancelled", cancelled_at: new Date().toISOString() }).eq("id", deal.id);
+      // F-11: the same check again under the deal row lock, then a status-guarded update.
+      const { cancelUnfundedDeal } = await import("@/lib/money-guards.server");
+      await cancelUnfundedDeal(db, { dealId: deal.id, ref: deal.ref, actorId: context.userId, staff: true, note: data.note });
       await db.from("deal_events").insert({ deal_id: deal.id, actor_id: context.userId, title: "Deal cancelled by Insight (no money moved)", note: data.note });
       await log("deals", deal.id, { status: "cancelled", note: data.note });
       await notify.notifyDealParties(db, deal.id, { title: `Deal ${deal.ref} was cancelled`, body: data.note, kind: "deal" });

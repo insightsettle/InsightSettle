@@ -4,13 +4,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Menu, Search, Settings, LogOut } from "@/components/icons";
 import { ConsoleSearch } from "@/components/site/ConsoleSearch";
 import { BrandLogo } from "@/components/site/BrandLogo";
-import { createContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { LanguageToggle } from "@/components/site/LanguageToggle";
 import { NotificationBell } from "@/components/site/NotificationBell";
 import { useSessionUser } from "@/hooks/use-session";
+import { useSessionTimeouts } from "@/hooks/use-session-timeouts";
 import { supabase } from "@/integrations/supabase/client";
 import { useLocale } from "@/lib/locale";
 
@@ -36,6 +37,23 @@ export function AppShell({ children, navigation, title, staff = false, mobileNav
     if (error) { setSignOutError(text("Sign out failed. Please try again.", "تعذّر تسجيل الخروج. حاول مرة أخرى.")); return; }
     navigate({ to: "/auth", replace: true });
   }
+  async function handleSignOutEverywhere() {
+    await queryClient.cancelQueries();
+    queryClient.clear();
+    // F-07: revokes every session of this account (all devices), not only this browser.
+    const { error } = await supabase.auth.signOut({ scope: "global" });
+    if (error) { setSignOutError(text("Sign out failed. Please try again.", "تعذّر تسجيل الخروج. حاول مرة أخرى.")); return; }
+    navigate({ to: "/auth", replace: true });
+  }
+  // F-07: inactivity and absolute session limits (stricter for staff).
+  const expire = useCallback(async () => {
+    await queryClient.cancelQueries();
+    queryClient.clear();
+    // Staff: every session of the account ends (a stolen staff token on another device stops too). Members: this browser.
+    await supabase.auth.signOut({ scope: staff ? "global" : "local" });
+    navigate({ to: "/auth", replace: true });
+  }, [queryClient, navigate, staff]);
+  useSessionTimeouts(staff ? "staff" : "member", expire);
   const sidebar = (
     <div className="flex min-h-full flex-col p-5" data-no-localize>
       <Link to={staff ? "/console" : "/dashboard"} className="mb-6 flex items-center" aria-label="Insight">
@@ -50,6 +68,7 @@ export function AppShell({ children, navigation, title, staff = false, mobileNav
         </div>
         <Button asChild variant="ghost" className="mt-3 h-10 w-full justify-start text-muted-foreground"><Link to={staff ? "/console" : "/verification"}><Settings />{text("Settings")}</Link></Button>
         <Button variant="ghost" className="h-10 w-full justify-start text-muted-foreground" onClick={handleSignOut}><LogOut />{text("Sign out")}</Button>
+        <Button variant="ghost" className="h-9 w-full justify-start text-xs text-muted-foreground" onClick={handleSignOutEverywhere}>{text("Sign out of all devices", "تسجيل الخروج من كل الأجهزة")}</Button>
       </div>
     </div>
   );

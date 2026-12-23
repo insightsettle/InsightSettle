@@ -11,7 +11,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useLocale } from '@/lib/locale';
-import { financeApprove, financeCredentialPropose, financeMoyasarStatus, financeProviderPropose, financeProviders, financeReject, financeRoutingPropose, financeTestConnection } from '@/lib/finance.functions';
+import { financeApprove, financeCredentialPropose, financeMoyasarStatus, financeProviderPropose, financeProviders, financeReject, financeRetryApproval, financeRoutingPropose, financeTestConnection, financeUnappliedApprovals } from '@/lib/finance.functions';
 import { JOB_METHODS, type ProviderConfig, type ProviderJobs, type ProviderLimits } from '@/lib/finance/provider-config';
 import { PriceBook, RoutingWarnings } from './MultiProvider';
 
@@ -272,8 +272,25 @@ export function ApprovalsInbox() {
     <Reason id="inbox-reason" value={reason} onChange={setReason} />
     {pending.length ? <ul className="divide-y divide-border rounded-lg border border-border">{pending.map(r => <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
       <span className="min-w-0 break-words"><StatusBadge status="pending_approval" /> <b dir="ltr">{r.kind}</b> · <span dir="ltr">{r.subject_id}</span>{r.payload?.last4 ? ` · ••••${r.payload.last4}` : ''} · {r.reason}</span>
-      <span className="flex gap-2">{r.actor_id === data.actorId ? <span className="text-muted-foreground">{text('Your proposal', 'مقترحك')}</span> : <Button size="sm" disabled={busy || reason.trim().length < 3} onClick={() => run(() => approve({ data: { id: r.id, reason, key: crypto.randomUUID() } }), text('Approved.', 'اعتُمد.'))}>{text('Approve', 'اعتماد')}</Button>}
+      <span className="flex gap-2">{r.actor_id === data.actorId ? <span className="text-muted-foreground">{text('Your proposal', 'مقترحك')}</span> : <Button size="sm" disabled={busy || reason.trim().length < 3} onClick={() => run(async () => { const res = await approve({ data: { id: r.id, reason, key: crypto.randomUUID() } }) as { applied?: boolean; error?: string }; if (res?.applied === false) throw new Error(res.error ?? 'Approved, but not applied yet.'); }, text('Approved.', 'اعتُمد.'))}>{text('Approve', 'اعتماد')}</Button>}
         <Button size="sm" variant="outline" disabled={busy || reason.trim().length < 3} onClick={() => run(() => reject({ data: { id: r.id, reason, key: crypto.randomUUID() } }), text('Rejected.', 'رُفض.'))}>{text('Reject', 'رفض')}</Button></span>
     </li>)}</ul> : <p className="py-6 text-sm text-muted-foreground">{text('No pending approvals.', 'لا توجد موافقات معلّقة.')}</p>}
+    <UnappliedApprovals />
+  </div>;
+}
+
+/** Approved settlements and refunds whose follow-up step has not completed yet (QA L5): visible and retryable. */
+function UnappliedApprovals() {
+  const { text } = useLocale();
+  const list = useServerFn(financeUnappliedApprovals); const retry = useServerFn(financeRetryApproval); const { busy, run } = useAct();
+  const q = useQuery({ queryKey: ['finance-unapplied-approvals'], queryFn: () => list() });
+  const rows = (q.data ?? []) as { id: string; kind: string; reason: string; created_at: string }[];
+  if (!rows.length) return null;
+  return <div className="space-y-2 pt-4">
+    <h4 className="font-semibold">{text('Approved, not yet applied', 'معتمد ولم يُنفّذ بعد')}</h4>
+    <ul className="divide-y divide-border rounded-lg border border-border">{rows.map(r => <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
+      <span className="min-w-0 break-words"><b dir="ltr">{r.kind}</b> · {r.reason}</span>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => retry({ data: { id: r.id } }), text('Applied.', 'نُفّذ.'))}>{text('Retry', 'إعادة المحاولة')}</Button>
+    </li>)}</ul>
   </div>;
 }
