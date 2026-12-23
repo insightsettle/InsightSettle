@@ -31,18 +31,18 @@ export function nameTokens(raw: string): string[] {
   }
   const tokens = s.split(/\s+/).filter(Boolean);
   return tokens
-    .map((t) => (t.startsWith("ال") && t.length > 3 ? t.slice(2) : joinedLatinArticle(t)))
+    .map((t) => (t.startsWith("ال") && t.length > 3 ? t.slice(2) : t))
     .filter((t) => !["al", "el", "bin", "ibn", "bint", "abu", "bn", "بن", "ابن", "بنت", "ابو"].includes(t) || tokens.length <= 1);
 }
 
-/** Common Latin given names that start with "al"/"el" but carry no Arabic article; they are kept whole. */
-const AL_EL_NAMES = new Set(["albert", "alberto", "albrecht", "alexander", "alexandra", "alexandre", "alexis", "alfred", "alfredo", "alessandro",
-  "alessandra", "alison", "allison", "elizabeth", "eleanor", "elliot", "elliott", "ellen", "elena", "eliza", "elise", "elodie", "elmer"]);
-
-/** A joined Latin article ("Alotaibi", "Alrashid", "Elsayed") is dropped like the separate "Al-"/"El-": the rest needs at least 4 letters. */
-function joinedLatinArticle(t: string): string {
-  if (t.length < 6 || !/^(al|el)[a-z]+$/.test(t) || AL_EL_NAMES.has(t)) return t;
-  return t.slice(2);
+/**
+ * A Latin token that may carry a joined article ("Alotaibi", "Alrashid", "Elsayed"): its form without "al"/"el" when at
+ * least 4 letters remain, else null. The token itself is never changed (Alexander, Aliyev and Elijah stay whole); the
+ * similarity of two tokens is the best over both forms of each (tokenSimilarity), so "Alotaibi" ≈ "Al-Otaibi" and
+ * "Alexander" ≈ "Aleksandr" both match.
+ */
+export function articleVariant(t: string): string | null {
+  return t.length >= 6 && /^(al|el)[a-z]+$/.test(t) ? t.slice(2) : null;
 }
 
 export function normalizeName(raw: string): string {
@@ -94,9 +94,19 @@ export function jaroWinkler(a: string, b: string): number {
   return jaro + prefix * 0.1 * (1 - jaro);
 }
 
-/** Similarity of two single tokens. Across scripts the consonant skeleton is compared and CAPPED by its length, so a
+/** Similarity of two single tokens: the best over each token's forms (see articleVariant). Across scripts the consonant skeleton is compared and CAPPED by its length, so a
  * short skeleton ("عمر" and "Amir" are both "mr") never counts as a certain match. */
 export function tokenSimilarity(a: string, b: string): number {
+  const va = articleVariant(a), vb = articleVariant(b);
+  let best = baseTokenSimilarity(a, b);
+  if (va !== null) best = Math.max(best, baseTokenSimilarity(va, b));
+  if (vb !== null) best = Math.max(best, baseTokenSimilarity(a, vb));
+  if (va !== null && vb !== null) best = Math.max(best, baseTokenSimilarity(va, vb));
+  return best;
+}
+
+/** tokenSimilarity of two single forms (no article variants). */
+export function baseTokenSimilarity(a: string, b: string): number {
   const sameScript = hasArabic(a) === hasArabic(b);
   const sa = skeleton(a), sb = skeleton(b);
   const skel = sa && sb ? jaroWinkler(sa, sb) : 0;

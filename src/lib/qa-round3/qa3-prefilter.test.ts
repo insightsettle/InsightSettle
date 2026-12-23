@@ -65,10 +65,11 @@ describe("QA3 H1 pre-filter vs brute force (same DOB, so a hold is expected when
       ["Ali Al-Rashid", "Ali Alrashid"], ["Ali El-Sayed", "Ali Elsayed"], ["Saad Alotaibi", "Saad Al-Otaibi"]];
     for (const [listed, screened] of nine) expect(await viaProvider(entry(listed, { date_of_birth: DOB }), { name: screened, dateOfBirth: DOB }), `${listed} ~ ${screened}`).toBe("strong");
   });
-  it("a joined article is dropped like a separate one; common Latin names starting with al/el stay whole", () => {
-    expect(nameTokens("Alotaibi")).toEqual(nameTokens("Al-Otaibi"));
-    expect(nameTokens("Ali Alrashid")).toEqual(["ali", "rashid"]);
-    expect(nameTokens("Ali Elsayed")).toEqual(["ali", "sayed"]);
+  it("a joined article matches the separate one; tokens are never changed (QA round 4)", () => {
+    expect(matchTokens(nameTokens("Alotaibi"), nameTokens("Al-Otaibi")).score).toBe(1);
+    expect(matchTokens(nameTokens("Ali Alrashid"), nameTokens("Ali Al-Rashid")).score).toBe(1);
+    expect(matchTokens(nameTokens("Ali Elsayed"), nameTokens("Ali El-Sayed")).score).toBe(1);
+    expect(nameTokens("Ali Alrashid")).toEqual(["ali", "alrashid"]);
     expect(nameTokens("Alexander Albert")).toEqual(["alexander", "albert"]);
     expect(nameTokens("Elham Alia Ali")).toEqual(["elham", "alia", "ali"]);
   });

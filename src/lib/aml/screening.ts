@@ -9,7 +9,7 @@
  *  - localListProvider: lists stored in aml_list_entries, uploaded by staff as CSV (audited).
  *  - externalVendorStub: placeholder for a future commercial screening vendor adapter; NOT CONNECTED, never reports clear.
  */
-import { hasArabic, jaroWinkler, matchTokens, nameTokens, normalizeName, skeleton } from "./normalize";
+import { articleVariant, hasArabic, jaroWinkler, matchTokens, nameTokens, normalizeName, skeleton } from "./normalize";
 
 export const LIST_CATEGORIES = ["sanctions", "pep", "internal_watchlist", "high_risk_country"] as const;
 export type ListCategory = (typeof LIST_CATEGORIES)[number];
@@ -88,7 +88,7 @@ const PREFILTER_TOKEN_MINIMUM = 0.799;
 
 /** t: token; m/d: 32-bucket letter mask and buckets used (for the match bound); sk/sm/sd: the same for the consonant
  * skeleton, computed on first use (most listed tokens never need it). */
-type IndexedToken = { t: string; ar: boolean; m: number; d: number; sk?: string; sm?: number; sd?: number };
+type IndexedToken = { t: string; ar: boolean; m: number; d: number; sk?: string; sm?: number; sd?: number; alt?: IndexedToken };
 type Variant = { entry: ListEntry; name: string; tokens: string[]; tok: number[] };
 type ListIndex = { countryEntries: ListEntry[]; variants: Variant[]; tokens: IndexedToken[] };
 
@@ -101,9 +101,15 @@ function bits(x: number): number {
   x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
   return (Math.imul((x + (x >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24);
 }
-const toIndexed = (t: string): IndexedToken => {
+const indexForm = (t: string): IndexedToken => {
   const m = letterMask(t);
   return { t, ar: hasArabic(t), m, d: bits(m) };
+};
+/** A token and, for a possible joined article (articleVariant), its form without it. */
+const toIndexed = (t: string): IndexedToken => {
+  const x = indexForm(t), v = articleVariant(t);
+  if (v !== null) x.alt = indexForm(v);
+  return x;
 };
 function withSkeleton(x: IndexedToken): Required<IndexedToken> {
   if (x.sk === undefined) { x.sk = skeleton(x.t); x.sm = letterMask(x.sk); x.sd = bits(x.sm); }
@@ -131,6 +137,15 @@ function jwUpperBound(a: string, ma: number, da: number, b: string, mb: number, 
  * coverage every strength needs; a variant that passes is scored in full by matchTokens.
  */
 function similarAtLeast(a: IndexedToken, b: IndexedToken, min: number): boolean {
+  // tokenSimilarity is the best over both forms of each token (articleVariant): any pair reaching min is enough.
+  if (formAtLeast(a, b, min)) return true;
+  if (a.alt && formAtLeast(a.alt, b, min)) return true;
+  if (b.alt && formAtLeast(a, b.alt, min)) return true;
+  return !!(a.alt && b.alt && formAtLeast(a.alt, b.alt, min));
+}
+
+/** baseTokenSimilarity(a, b) >= min, evaluated lazily. */
+function formAtLeast(a: IndexedToken, b: IndexedToken, min: number): boolean {
   if (a.ar === b.ar) {
     // max(direct, min(skeleton, direct + 0.05)) >= min needs direct >= min - 0.05.
     if (jwUpperBound(a.t, a.m, a.d, b.t, b.m, b.d) < min - 0.05) return false;
