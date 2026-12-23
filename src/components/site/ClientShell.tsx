@@ -13,6 +13,7 @@ import { clientAction } from "@/lib/deal-display";
 import { showCustomerPrompts } from "@/lib/account-display";
 import { auctionAccess } from "@/lib/auction-client";
 import { PageSkeleton } from "@/components/motion/Motion";
+import { InstallAppMenuItem, InstallAppPrompt } from "@/components/site/InstallAppPrompt";
 
 export function ClientShell({ children }: { children: ReactNode }) {
   const { text } = useLocale();
@@ -69,5 +70,7 @@ export function ClientShell({ children }: { children: ReactNode }) {
   // The welcome story is full-screen, without the app chrome.
   if (pathname === "/welcome") return <>{children}</>;
   if (!showCustomerPrompts(isStaff, staffLoading)) return <div className="mx-auto max-w-6xl p-6 lg:p-10"><PageSkeleton label={text("Loading…", "جارٍ التحميل…")} /></div>;
-  return <AppShell navigation={nav} title={title} mobileNav={mobileNav}>{(dealsQuery.isError || milestonesQuery.isError) && <div data-no-localize role="alert" className="mb-4 flex flex-wrap items-center gap-3 text-sm text-destructive">{text("Some account information could not be loaded.", "تعذّر تحميل بعض معلومات الحساب.")}<Button variant="outline" onClick={() => { void dealsQuery.refetch(); void milestonesQuery.refetch(); }}>{text("Try again", "حاول مرة أخرى")}</Button></div>}{children}</AppShell>;
+  // "Install Insight on your phone": opens by itself only on the home page (see src/lib/install-app.ts); the welcome story,
+  // MFA screens (MfaGate renders before this shell) and the staff console never reach it.
+  return <><AppShell navigation={nav} title={title} mobileNav={mobileNav} accountActions={<InstallAppMenuItem />}>{(dealsQuery.isError || milestonesQuery.isError) && <div data-no-localize role="alert" className="mb-4 flex flex-wrap items-center gap-3 text-sm text-destructive">{text("Some account information could not be loaded.", "تعذّر تحميل بعض معلومات الحساب.")}<Button variant="outline" onClick={() => { void dealsQuery.refetch(); void milestonesQuery.refetch(); }}>{text("Try again", "حاول مرة أخرى")}</Button></div>}{children}</AppShell><InstallAppPrompt userId={user?.id} isStaff={isStaff} pathname={pathname} /></>;
 }

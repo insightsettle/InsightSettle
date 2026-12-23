@@ -16,6 +16,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { LanguageToggle } from "@/components/site/LanguageToggle";
 import { LocaleProvider, useLocale } from "@/lib/locale";
 import { Toaster } from "@/components/ui/sonner";
+import { startInstallCapture } from "@/lib/install-app";
 
 function NotFoundComponent() {
   const { text } = useLocale();
@@ -151,6 +152,9 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
+
+  // Chrome (Android) fires beforeinstallprompt once per page load, possibly before the signed-in app mounts.
+  useEffect(() => { startInstallCapture(); }, []);
 
   useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((event) => {

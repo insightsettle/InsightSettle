@@ -20,7 +20,7 @@ export const InAppShell = createContext(false);
 
 export const shellNavClass = "group/nav relative flex h-10 items-center gap-2.5 rounded-lg px-3 text-sm text-muted-foreground transition-all duration-200 hover:bg-secondary hover:text-primary active:scale-[0.98] [&>svg]:transition-transform [&>svg]:duration-200 hover:[&>svg]:scale-110 before:absolute before:inset-y-2 before:start-0 before:w-[3px] before:scale-y-0 before:rounded-full before:bg-primary before:transition-transform before:duration-300 data-[status=active]:bg-accent data-[status=active]:text-primary data-[status=active]:font-medium data-[status=active]:before:scale-y-100";
 
-export function AppShell({ children, navigation, title, staff = false, mobileNav }: { children: ReactNode; navigation: ReactNode; title: string; staff?: boolean; mobileNav?: ReactNode }) {
+export function AppShell({ children, navigation, title, staff = false, mobileNav, accountActions }: { children: ReactNode; navigation: ReactNode; title: string; staff?: boolean; mobileNav?: ReactNode; accountActions?: ReactNode }) {
   const { text, direction } = useLocale();
   const { user } = useSessionUser();
   const [open, setOpen] = useState(false);
@@ -66,7 +66,9 @@ export function AppShell({ children, navigation, title, staff = false, mobileNav
           <Link to="/help" className="text-sm font-medium text-primary">{text("Need help?")}</Link>
           <p className="mt-2 text-xs leading-5 text-muted-foreground">{text("Support is available Sunday–Thursday, 9am–6pm Riyadh time.")}</p>
         </div>
-        <Button asChild variant="ghost" className="mt-3 h-10 w-full justify-start text-muted-foreground"><Link to={staff ? "/console" : "/verification"}><Settings />{text("Settings")}</Link></Button>
+        {/* Extra account entries (customer app: "Install the app on your phone"); choosing one closes the phone menu. */}
+        {accountActions && <div className="mt-3" onClick={() => setOpen(false)}>{accountActions}</div>}
+        <Button asChild variant="ghost" className={`${accountActions ? "" : "mt-3 "}h-10 w-full justify-start text-muted-foreground`}><Link to={staff ? "/console" : "/verification"}><Settings />{text("Settings")}</Link></Button>
         <Button variant="ghost" className="h-10 w-full justify-start text-muted-foreground" onClick={handleSignOut}><LogOut />{text("Sign out")}</Button>
         <Button variant="ghost" className="h-9 w-full justify-start text-xs text-muted-foreground" onClick={handleSignOutEverywhere}>{text("Sign out of all devices", "تسجيل الخروج من كل الأجهزة")}</Button>
       </div>
