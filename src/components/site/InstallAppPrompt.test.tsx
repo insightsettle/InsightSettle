@@ -17,7 +17,13 @@ describe("InstallAppPromptBody — iOS", () => {
     expect(html).toContain("اضغط «إضافة» في الأعلى.");
     expect(html.match(/<li /g)).toHaveLength(3);
     expect(html).toContain("لاحقاً");
-    expect(html).toContain(">تم<");
+    // «تم» is reserved for the menu version (it only closes); the automatic popup says what the button does.
+    expect(html).toContain(">لا تظهرها مجدداً<");
+    expect(html).not.toContain(">تم<");
+    // Steps scroll inside the sheet; the buttons sit in a separate, pinned row after them.
+    expect(html).toContain("data-install-scroll");
+    expect(html.indexOf("data-install-actions")).toBeGreaterThan(html.indexOf("data-install-scroll"));
+    expect(html.slice(html.indexOf("data-install-actions"))).toContain("لاحقاً");
     expect(html).toContain("زر المشاركة غالباً في شريط Safari السفلي");
     expect(html).toContain("قد تحتاج لتسجيل الدخول مرة واحدة");
     // No promises about notifications or offline use.
@@ -38,10 +44,13 @@ describe("InstallAppPromptBody — iOS", () => {
     expect(html).toContain("Open the site in Safari");
   });
 
-  it("Edge/Firefox on iOS: open in Safari first, with a copy-link button", () => {
+  it("Edge/Firefox on iOS: easiest in Safari, with a copy-link button (no “can’t add”)", () => {
     const html = render({ variant: "ios-other", onCopyLink: () => {} });
-    expect(html).toContain("افتح الموقع في Safari ثم:");
+    expect(html).toContain("الأسهل في Safari: افتح الموقع فيه ثم:");
     expect(html).toContain("انسخ الرابط");
+    const en = render({ variant: "ios-other", locale: "en", onCopyLink: () => {} });
+    expect(en).toContain("Easiest in Safari: open the site there, then:");
+    expect(en).not.toMatch(/can’t add|can't add/);
   });
 
   it("in-app browser: names the app and asks to open Safari first; no install steps", () => {
@@ -63,6 +72,17 @@ describe("InstallAppPromptBody — Android", () => {
     expect(en).not.toContain("sign in once");
   });
 
+  it("Samsung Internet / Edge with the prompt: names the browser's menu, never Chrome", () => {
+    const en = render({ variant: "android-other", ios: false, canInstall: true, locale: "en" });
+    expect(en).toContain("your browser’s menu");
+    expect(en).not.toContain("Chrome");
+    const ar = render({ variant: "android-other", ios: false, canInstall: true });
+    expect(ar).toContain("قائمة المتصفح");
+    expect(ar).not.toContain("Chrome");
+    const chrome = render({ variant: "android-chrome", ios: false, canInstall: true, locale: "en" });
+    expect(chrome).toContain("Chrome’s menu ⋮");
+  });
+
   it("without the prompt: menu ⋮ → Install app / Add to Home screen steps", () => {
     const html = render({ variant: "android-chrome", ios: false, locale: "en" });
     expect(html).toContain("Tap the menu ⋮ at the top of Chrome.");
@@ -72,10 +92,13 @@ describe("InstallAppPromptBody — Android", () => {
     expect(ar).toContain("اضغط القائمة ⋮ أعلى Chrome.");
   });
 
-  it("opened from the account menu: a single Done button", () => {
+  it("opened from the account menu: a single Done / «تم» button", () => {
     const html = render({ variant: "android-other", ios: false, mode: "manual", locale: "en" });
     expect(html).toContain(">Done<");
     expect(html).not.toContain("Later");
     expect(html).not.toContain("Don’t show again");
+    const ar = render({ variant: "android-other", ios: false, mode: "manual" });
+    expect(ar).toContain(">تم<");
+    expect(ar).not.toContain("لا تظهرها مجدداً");
   });
 });

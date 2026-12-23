@@ -203,8 +203,9 @@ export function InstallAppPromptBody(props: InstallBodyProps) {
   const showSteps = !(canInstall && (variant === "android-chrome" || variant === "android-other"));
 
   return (
-    <div data-install-variant={variant} className="grid gap-4">
-      <div className="flex items-center gap-3 pe-8">
+    // Header and buttons stay put; only the middle scrolls (iPhone landscape is ~390 px tall).
+    <div data-install-variant={variant} className="flex min-h-0 flex-1 flex-col gap-4">
+      <div className="flex shrink-0 items-center gap-3 pe-8">
         <img
           src="/brand/icon-192.png"
           alt=""
@@ -224,114 +225,127 @@ export function InstallAppPromptBody(props: InstallBodyProps) {
         </div>
       </div>
 
-      {variant === "in-app" && (
-        <div className="grid gap-2 rounded-2xl bg-accent p-3 text-sm text-accent-foreground">
-          <p>
-            {inAppName
-              ? t(
-                  `You’re in ${inAppName}’s built-in browser, which can’t add apps. Open Insight in ${browser} first.`,
-                  `أنت داخل متصفح ${inAppName}، ولا يمكنه إضافة التطبيقات. افتح إنسايت في ${browser} أولاً.`,
-                )
-              : t(
-                  `This built-in browser can’t add apps. Open Insight in ${browser} first.`,
-                  `هذا المتصفح المدمج لا يمكنه إضافة التطبيقات. افتح إنسايت في ${browser} أولاً.`,
-                )}
-          </p>
-          <p className="text-xs">
+      <div
+        data-install-scroll
+        className="-mx-1 grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain px-1 py-0.5"
+      >
+        {variant === "in-app" && (
+          <div className="grid gap-2 rounded-2xl bg-accent p-3 text-sm text-accent-foreground">
+            <p>
+              {inAppName
+                ? t(
+                    `You’re in ${inAppName}’s built-in browser, which can’t add apps. Open Insight in ${browser} first.`,
+                    `أنت داخل متصفح ${inAppName}، ولا يمكنه إضافة التطبيقات. افتح إنسايت في ${browser} أولاً.`,
+                  )
+                : t(
+                    `This built-in browser can’t add apps. Open Insight in ${browser} first.`,
+                    `هذا المتصفح المدمج لا يمكنه إضافة التطبيقات. افتح إنسايت في ${browser} أولاً.`,
+                  )}
+            </p>
+            <p className="text-xs">
+              {t(
+                "Tap ••• or ⋮ and choose “Open in browser”, or copy the link and paste it there.",
+                "اضغط ••• أو ⋮ واختر «فتح في المتصفح»، أو انسخ الرابط والصقه هناك.",
+              )}
+            </p>
+          </div>
+        )}
+
+        {variant === "ios-other" && (
+          <p className="rounded-2xl bg-accent p-3 text-sm text-accent-foreground">
             {t(
-              "Tap ••• or ⋮ and choose “Open in browser”, or copy the link and paste it there.",
-              "اضغط ••• أو ⋮ واختر «فتح في المتصفح»، أو انسخ الرابط والصقه هناك.",
+              "Easiest in Safari: open the site there, then:",
+              "الأسهل في Safari: افتح الموقع فيه ثم:",
             )}
           </p>
-        </div>
-      )}
+        )}
 
-      {variant === "ios-other" && (
-        <p className="rounded-2xl bg-accent p-3 text-sm text-accent-foreground">
-          {t(
-            "This browser can’t add Insight to the Home Screen. Open the site in Safari, then:",
-            "افتح الموقع في Safari ثم:",
-          )}
-        </p>
-      )}
+        {canInstall && !showSteps && (
+          <div className="grid gap-2">
+            <Button type="button" className="h-12 w-full rounded-xl text-base" onClick={onInstall}>
+              <Download className="size-5" />
+              {t("Install", "تثبيت")}
+            </Button>
+            <p className="text-center text-xs text-muted-foreground">
+              {variant === "android-chrome"
+                ? t(
+                    "Or from Chrome’s menu ⋮ → “Install app”.",
+                    "أو من قائمة Chrome ⋮ ← «تثبيت التطبيق».",
+                  )
+                : t(
+                    "Or from your browser’s menu → “Install app” or “Add to Home screen”.",
+                    "أو من قائمة المتصفح ← «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».",
+                  )}
+            </p>
+          </div>
+        )}
 
-      {canInstall && !showSteps && (
-        <div className="grid gap-2">
-          <Button type="button" className="h-12 w-full rounded-xl text-base" onClick={onInstall}>
-            <Download className="size-5" />
-            {t("Install", "تثبيت")}
+        {showSteps && steps.length > 0 && (
+          <ol className="grid gap-2" aria-label={t("Steps", "الخطوات")}>
+            {steps.map((step, index) => (
+              <li
+                key={index}
+                className="flex items-center gap-3 rounded-2xl border border-border bg-background p-3 text-sm leading-6"
+              >
+                <span
+                  aria-hidden="true"
+                  className="grid size-6 shrink-0 place-items-center rounded-full bg-accent text-xs font-semibold text-primary tabular-nums"
+                >
+                  {index + 1}
+                </span>
+                <span className="min-w-0 flex-1">{step.text}</span>
+                <span
+                  aria-hidden="true"
+                  className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary"
+                >
+                  {step.icon}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+
+        {(variant === "in-app" || variant === "ios-other") && onCopyLink && (
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11 w-full rounded-xl"
+            onClick={onCopyLink}
+          >
+            {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+            {copied ? t("Link copied", "نُسخ الرابط") : t("Copy the link", "انسخ الرابط")}
           </Button>
-          <p className="text-center text-xs text-muted-foreground">
+        )}
+
+        {ios && variant !== "in-app" && (
+          <p className="text-xs leading-5 text-muted-foreground">
             {t(
-              "Or from Chrome’s menu ⋮ → “Install app”.",
-              "أو من قائمة Chrome ⋮ ← «تثبيت التطبيق».",
+              "Then open Insight from your Home Screen. You may need to sign in once there.",
+              "بعدها افتح إنسايت من الشاشة الرئيسية، وقد تحتاج لتسجيل الدخول مرة واحدة.",
             )}
           </p>
-        </div>
-      )}
+        )}
+        {variant === "ios-chrome" && (
+          <p className="text-xs leading-5 text-muted-foreground">
+            {t(
+              "Not in the list? Open the site in Safari and follow the same steps.",
+              "لا يظهر الخيار؟ افتح الموقع في Safari واتبع الخطوات نفسها.",
+            )}
+          </p>
+        )}
 
-      {showSteps && steps.length > 0 && (
-        <ol className="grid gap-2" aria-label={t("Steps", "الخطوات")}>
-          {steps.map((step, index) => (
-            <li
-              key={index}
-              className="flex items-center gap-3 rounded-2xl border border-border bg-background p-3 text-sm leading-6"
-            >
-              <span
-                aria-hidden="true"
-                className="grid size-6 shrink-0 place-items-center rounded-full bg-accent text-xs font-semibold text-primary tabular-nums"
-              >
-                {index + 1}
-              </span>
-              <span className="min-w-0 flex-1">{step.text}</span>
-              <span
-                aria-hidden="true"
-                className="grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-primary"
-              >
-                {step.icon}
-              </span>
-            </li>
-          ))}
-        </ol>
-      )}
+        {variant === "ios-safari" && !tablet && (
+          <p className="flex items-center justify-center gap-1.5 text-xs font-medium text-primary">
+            <ArrowDown className="size-4 motion-safe:animate-bounce" />
+            {t(
+              "Share is usually in Safari’s bottom bar",
+              "زر المشاركة غالباً في شريط Safari السفلي",
+            )}
+          </p>
+        )}
+      </div>
 
-      {(variant === "in-app" || variant === "ios-other") && onCopyLink && (
-        <Button
-          type="button"
-          variant="outline"
-          className="h-11 w-full rounded-xl"
-          onClick={onCopyLink}
-        >
-          {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-          {copied ? t("Link copied", "نُسخ الرابط") : t("Copy the link", "انسخ الرابط")}
-        </Button>
-      )}
-
-      {ios && variant !== "in-app" && (
-        <p className="text-xs leading-5 text-muted-foreground">
-          {t(
-            "Then open Insight from your Home Screen. You may need to sign in once there.",
-            "بعدها افتح إنسايت من الشاشة الرئيسية، وقد تحتاج لتسجيل الدخول مرة واحدة.",
-          )}
-        </p>
-      )}
-      {variant === "ios-chrome" && (
-        <p className="text-xs leading-5 text-muted-foreground">
-          {t(
-            "Not in the list? Open the site in Safari and follow the same steps.",
-            "لا يظهر الخيار؟ افتح الموقع في Safari واتبع الخطوات نفسها.",
-          )}
-        </p>
-      )}
-
-      {variant === "ios-safari" && !tablet && (
-        <p className="flex items-center justify-center gap-1.5 text-xs font-medium text-primary">
-          <ArrowDown className="size-4 motion-safe:animate-bounce" />
-          {t("Share is usually in Safari’s bottom bar", "زر المشاركة غالباً في شريط Safari السفلي")}
-        </p>
-      )}
-
-      <div className="grid grid-cols-2 gap-2">
+      <div data-install-actions className="grid shrink-0 grid-cols-2 gap-2">
         {mode === "auto" ? (
           <>
             <Button type="button" variant="outline" className="h-11 rounded-xl" onClick={onLater}>
@@ -343,7 +357,7 @@ export function InstallAppPromptBody(props: InstallBodyProps) {
               className="h-11 rounded-xl"
               onClick={onDone}
             >
-              {t("Don’t show again", "تم")}
+              {t("Don’t show again", "لا تظهرها مجدداً")}
             </Button>
           </>
         ) : (
@@ -518,9 +532,12 @@ export function InstallAppPrompt({
           dir={direction}
           data-no-localize
           data-install-prompt
-          className="fixed inset-x-0 bottom-0 z-50 mx-auto max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border-t border-border bg-card px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] font-sans shadow-[0_-20px_40px_-20px_rgb(12_42_34/0.35)] duration-300 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:slide-in-from-bottom data-[state=closed]:slide-out-to-bottom sm:bottom-4 sm:rounded-3xl sm:border"
+          className="fixed inset-x-0 bottom-0 z-50 mx-auto flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border-t border-border bg-card px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] font-sans shadow-[0_-20px_40px_-20px_rgb(12_42_34/0.35)] duration-300 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:slide-in-from-bottom data-[state=closed]:slide-out-to-bottom sm:bottom-4 sm:rounded-3xl sm:border"
         >
-          <div aria-hidden="true" className="mx-auto -mt-2 mb-3 h-1 w-10 rounded-full bg-border" />
+          <div
+            aria-hidden="true"
+            className="mx-auto -mt-2 mb-3 h-1 w-10 shrink-0 rounded-full bg-border"
+          />
           <InstallAppPromptBody
             variant={device.variant}
             tablet={device.tablet}
