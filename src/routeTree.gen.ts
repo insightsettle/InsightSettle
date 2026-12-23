@@ -49,6 +49,7 @@ import { Route as AuthCheckEmailRouteImport } from './routes/auth_.check-email'
 import { Route as AuthConfirmedRouteImport } from './routes/auth_.confirmed'
 import { Route as AuthResetRouteImport } from './routes/auth_.reset'
 import { Route as ConsoleIndexRouteImport } from './routes/console.index'
+import { Route as ConsoleAmlRouteImport } from './routes/console.aml'
 import { Route as ConsoleAuctionSettingsRouteImport } from './routes/console.auction-settings'
 import { Route as ConsoleAuctionsRouteImport } from './routes/console.auctions'
 import { Route as ConsoleAuditRouteImport } from './routes/console.audit'
@@ -298,6 +299,11 @@ const AuthResetRoute = AuthResetRouteImport.update({
 const ConsoleIndexRoute = ConsoleIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => ConsoleRoute,
+} as any)
+const ConsoleAmlRoute = ConsoleAmlRouteImport.update({
+  id: '/aml',
+  path: '/aml',
   getParentRoute: () => ConsoleRoute,
 } as any)
 const ConsoleAuctionSettingsRoute = ConsoleAuctionSettingsRouteImport.update({
@@ -599,6 +605,7 @@ export interface FileRoutesByFullPath {
   '/auth/check-email': typeof AuthCheckEmailRoute
   '/auth/confirmed': typeof AuthConfirmedRoute
   '/auth/reset': typeof AuthResetRoute
+  '/console/aml': typeof ConsoleAmlRoute
   '/console/auction-settings': typeof ConsoleAuctionSettingsRoute
   '/console/auctions': typeof ConsoleAuctionsRoute
   '/console/audit': typeof ConsoleAuditRoute
@@ -688,6 +695,7 @@ export interface FileRoutesByTo {
   '/auth/check-email': typeof AuthCheckEmailRoute
   '/auth/confirmed': typeof AuthConfirmedRoute
   '/auth/reset': typeof AuthResetRoute
+  '/console/aml': typeof ConsoleAmlRoute
   '/console/auction-settings': typeof ConsoleAuctionSettingsRoute
   '/console/auctions': typeof ConsoleAuctionsRoute
   '/console/audit': typeof ConsoleAuditRoute
@@ -778,6 +786,7 @@ export interface FileRoutesById {
   '/auth_/check-email': typeof AuthCheckEmailRoute
   '/auth_/confirmed': typeof AuthConfirmedRoute
   '/auth_/reset': typeof AuthResetRoute
+  '/console/aml': typeof ConsoleAmlRoute
   '/console/auction-settings': typeof ConsoleAuctionSettingsRoute
   '/console/auctions': typeof ConsoleAuctionsRoute
   '/console/audit': typeof ConsoleAuditRoute
@@ -870,6 +879,7 @@ export interface FileRouteTypes {
     | '/auth/check-email'
     | '/auth/confirmed'
     | '/auth/reset'
+    | '/console/aml'
     | '/console/auction-settings'
     | '/console/auctions'
     | '/console/audit'
@@ -959,6 +969,7 @@ export interface FileRouteTypes {
     | '/auth/check-email'
     | '/auth/confirmed'
     | '/auth/reset'
+    | '/console/aml'
     | '/console/auction-settings'
     | '/console/auctions'
     | '/console/audit'
@@ -1048,6 +1059,7 @@ export interface FileRouteTypes {
     | '/auth_/check-email'
     | '/auth_/confirmed'
     | '/auth_/reset'
+    | '/console/aml'
     | '/console/auction-settings'
     | '/console/auctions'
     | '/console/audit'
@@ -1422,6 +1434,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/console/'
       preLoaderRoute: typeof ConsoleIndexRouteImport
+      parentRoute: typeof ConsoleRoute
+    }
+    '/console/aml': {
+      id: '/console/aml'
+      path: '/aml'
+      fullPath: '/console/aml'
+      preLoaderRoute: typeof ConsoleAmlRouteImport
       parentRoute: typeof ConsoleRoute
     }
     '/console/auction-settings': {
@@ -1864,6 +1883,7 @@ const ConsoleFinanceRouteWithChildren = ConsoleFinanceRoute._addFileChildren(
 )
 
 interface ConsoleRouteChildren {
+  ConsoleAmlRoute: typeof ConsoleAmlRoute
   ConsoleAuctionSettingsRoute: typeof ConsoleAuctionSettingsRoute
   ConsoleAuctionsRoute: typeof ConsoleAuctionsRoute
   ConsoleAuditRoute: typeof ConsoleAuditRoute
@@ -1887,6 +1907,7 @@ interface ConsoleRouteChildren {
 }
 
 const ConsoleRouteChildren: ConsoleRouteChildren = {
+  ConsoleAmlRoute: ConsoleAmlRoute,
   ConsoleAuctionSettingsRoute: ConsoleAuctionSettingsRoute,
   ConsoleAuctionsRoute: ConsoleAuctionsRoute,
   ConsoleAuditRoute: ConsoleAuditRoute,
