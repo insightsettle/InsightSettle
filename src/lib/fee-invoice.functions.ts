@@ -23,8 +23,8 @@ export const getFeeInvoices = createServerFn({ method: "GET" }).middleware([requ
     if (context.userId === deal.buyer_id) viewer = "buyer";
     else if (context.userId === deal.seller_id) viewer = "supplier";
     else {
-      const { isStaffUser } = await import("@/lib/staff-auth.server");
-      if (!(await isStaffUser(context as any))) throw new Error("You are not a party to this deal.");
+      const { isStaffWithMfa } = await import("@/lib/staff-auth.server");
+      if (!(await isStaffWithMfa(context as any))) throw new Error("You are not a party to this deal.");
       viewer = "staff";
     }
     const [rows, milestones, profiles, businesses] = await Promise.all([
