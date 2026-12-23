@@ -61,6 +61,7 @@ import { Route as ConsolePlatformRouteImport } from './routes/console.platform'
 import { Route as ConsoleRatesRouteImport } from './routes/console.rates'
 import { Route as ConsoleReportsRouteImport } from './routes/console.reports'
 import { Route as ConsoleRiskRouteImport } from './routes/console.risk'
+import { Route as ConsoleSecurityRouteImport } from './routes/console.security'
 import { Route as ConsoleSupportRouteImport } from './routes/console.support'
 import { Route as ConsoleSurveyRouteImport } from './routes/console.survey'
 import { Route as ConsoleUsersRouteImport } from './routes/console.users'
@@ -359,6 +360,11 @@ const ConsoleRiskRoute = ConsoleRiskRouteImport.update({
   path: '/risk',
   getParentRoute: () => ConsoleRoute,
 } as any)
+const ConsoleSecurityRoute = ConsoleSecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
+  getParentRoute: () => ConsoleRoute,
+} as any)
 const ConsoleSupportRoute = ConsoleSupportRouteImport.update({
   id: '/support',
   path: '/support',
@@ -605,6 +611,7 @@ export interface FileRoutesByFullPath {
   '/console/rates': typeof ConsoleRatesRoute
   '/console/reports': typeof ConsoleReportsRoute
   '/console/risk': typeof ConsoleRiskRoute
+  '/console/security': typeof ConsoleSecurityRoute
   '/console/support': typeof ConsoleSupportRoute
   '/console/survey': typeof ConsoleSurveyRoute
   '/console/users': typeof ConsoleUsersRoute
@@ -692,6 +699,7 @@ export interface FileRoutesByTo {
   '/console/rates': typeof ConsoleRatesRoute
   '/console/reports': typeof ConsoleReportsRoute
   '/console/risk': typeof ConsoleRiskRoute
+  '/console/security': typeof ConsoleSecurityRoute
   '/console/support': typeof ConsoleSupportRoute
   '/console/survey': typeof ConsoleSurveyRoute
   '/console/users': typeof ConsoleUsersRoute
@@ -782,6 +790,7 @@ export interface FileRoutesById {
   '/console/rates': typeof ConsoleRatesRoute
   '/console/reports': typeof ConsoleReportsRoute
   '/console/risk': typeof ConsoleRiskRoute
+  '/console/security': typeof ConsoleSecurityRoute
   '/console/support': typeof ConsoleSupportRoute
   '/console/survey': typeof ConsoleSurveyRoute
   '/console/users': typeof ConsoleUsersRoute
@@ -873,6 +882,7 @@ export interface FileRouteTypes {
     | '/console/rates'
     | '/console/reports'
     | '/console/risk'
+    | '/console/security'
     | '/console/support'
     | '/console/survey'
     | '/console/users'
@@ -960,6 +970,7 @@ export interface FileRouteTypes {
     | '/console/rates'
     | '/console/reports'
     | '/console/risk'
+    | '/console/security'
     | '/console/support'
     | '/console/survey'
     | '/console/users'
@@ -1049,6 +1060,7 @@ export interface FileRouteTypes {
     | '/console/rates'
     | '/console/reports'
     | '/console/risk'
+    | '/console/security'
     | '/console/support'
     | '/console/survey'
     | '/console/users'
@@ -1496,6 +1508,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleRiskRouteImport
       parentRoute: typeof ConsoleRoute
     }
+    '/console/security': {
+      id: '/console/security'
+      path: '/security'
+      fullPath: '/console/security'
+      preLoaderRoute: typeof ConsoleSecurityRouteImport
+      parentRoute: typeof ConsoleRoute
+    }
     '/console/support': {
       id: '/console/support'
       path: '/support'
@@ -1857,6 +1876,7 @@ interface ConsoleRouteChildren {
   ConsoleRatesRoute: typeof ConsoleRatesRoute
   ConsoleReportsRoute: typeof ConsoleReportsRoute
   ConsoleRiskRoute: typeof ConsoleRiskRoute
+  ConsoleSecurityRoute: typeof ConsoleSecurityRoute
   ConsoleSupportRoute: typeof ConsoleSupportRoute
   ConsoleSurveyRoute: typeof ConsoleSurveyRoute
   ConsoleUsersRoute: typeof ConsoleUsersRoute
@@ -1879,6 +1899,7 @@ const ConsoleRouteChildren: ConsoleRouteChildren = {
   ConsoleRatesRoute: ConsoleRatesRoute,
   ConsoleReportsRoute: ConsoleReportsRoute,
   ConsoleRiskRoute: ConsoleRiskRoute,
+  ConsoleSecurityRoute: ConsoleSecurityRoute,
   ConsoleSupportRoute: ConsoleSupportRoute,
   ConsoleSurveyRoute: ConsoleSurveyRoute,
   ConsoleUsersRoute: ConsoleUsersRoute,
