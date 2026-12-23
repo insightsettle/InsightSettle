@@ -1,0 +1,330 @@
+-- 0051 (journal idx 39): AML screening, transaction-monitoring alerts, cases, case files and party risk ratings.
+-- Additive and idempotent. NOT applied by this branch. Requires 0047/0048 (run_auto_release patch technique).
+--
+-- Business framing: the licensed partner (bank or PSP) holds funds and owns the AML/CFT programme. Insight collects data,
+-- screens, flags and gives the partner and staff evidence and case tools. A prepared case file is "prepared, not filed";
+-- filing with the Financial Intelligence Unit is decided by the responsible compliance officer outside Insight.
+--
+-- Access: RLS on, no party access, staff read by role (admins; operations, finance and view-only staff; NOT support-only
+-- staff, who talk to customers: avoids tipping off). Writes only by the server with the service role. Audit triggers.
+-- Case decisions (discount / confirm match / close / lift hold) only through aml_case_decide: four-eyes in the database.
+
+CREATE OR REPLACE FUNCTION public.aml_staff_reader(_uid uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT _uid IS NOT NULL AND (public.has_role(_uid, 'admin') OR public.has_role(_uid, 'super_admin')
+    OR (public.has_role(_uid, 'staff') AND NOT (public.has_role(_uid, 'support') AND NOT public.has_role(_uid, 'finance'))))
+$$;
+REVOKE ALL ON FUNCTION public.aml_staff_reader(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.aml_staff_reader(uuid) TO authenticated, service_role;
+
+-- ── Lists (staff-managed, uploaded as CSV; every upload audited) ─────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS public.aml_list_uploads (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  list_code text NOT NULL CHECK (list_code ~ '^[a-z0-9_]{2,40}$'),
+  file_name text NOT NULL CHECK (length(file_name) <= 200),
+  sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  row_count integer NOT NULL CHECK (row_count BETWEEN 1 AND 5000),
+  replaced_count integer NOT NULL DEFAULT 0,
+  uploaded_by uuid NOT NULL,
+  reason text NOT NULL CHECK (length(trim(reason)) >= 3 AND length(reason) <= 1000),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS public.aml_list_entries (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  list_code text NOT NULL CHECK (list_code ~ '^[a-z0-9_]{2,40}$'),
+  category text NOT NULL CHECK (category IN ('sanctions', 'pep', 'internal_watchlist', 'high_risk_country')),
+  name text NOT NULL CHECK (length(name) BETWEEN 1 AND 300),
+  name_normalized text NOT NULL DEFAULT '',
+  aliases text[] NOT NULL DEFAULT '{}',
+  country text CHECK (country IS NULL OR country ~ '^[A-Z]{2}$'),
+  date_of_birth date,
+  reference text CHECK (reference IS NULL OR length(reference) <= 300),
+  active boolean NOT NULL DEFAULT true,
+  upload_id uuid REFERENCES public.aml_list_uploads(id),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  deactivated_at timestamptz,
+  CONSTRAINT aml_country_row_has_country CHECK (category <> 'high_risk_country' OR country IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS aml_list_entries_active ON public.aml_list_entries(category, active);
+CREATE INDEX IF NOT EXISTS aml_list_entries_list ON public.aml_list_entries(list_code, active);
+
+-- ── Cases ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS public.aml_cases (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  ref text NOT NULL UNIQUE DEFAULT ('AML-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8))),
+  subject_user_id uuid NOT NULL,
+  origin text NOT NULL CHECK (origin IN ('screening', 'alert', 'manual')),
+  title text NOT NULL CHECK (length(title) BETWEEN 3 AND 300),
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'under_review', 'escalated', 'closed')),
+  holds_money boolean NOT NULL DEFAULT false,
+  assignee_id uuid,
+  opened_by uuid,
+  decision text CHECK (decision IS NULL OR decision IN ('discounted', 'confirmed_match', 'closed_no_action')),
+  proposed_decision text CHECK (proposed_decision IS NULL OR proposed_decision IN ('discount', 'confirm_match', 'close', 'lift_hold')),
+  proposed_by uuid,
+  proposed_at timestamptz,
+  proposed_reason text,
+  proposal_version integer NOT NULL DEFAULT 0,
+  decided_by uuid,
+  decision_proposed_by uuid,
+  decided_at timestamptz,
+  decision_reason text,
+  closed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT aml_case_four_eyes CHECK (decided_by IS NULL OR decision_proposed_by IS NULL OR decided_by <> decision_proposed_by),
+  CONSTRAINT aml_case_proposal_complete CHECK ((proposed_decision IS NULL) = (proposed_by IS NULL))
+);
+CREATE INDEX IF NOT EXISTS aml_cases_subject ON public.aml_cases(subject_user_id, status);
+CREATE INDEX IF NOT EXISTS aml_cases_hold ON public.aml_cases(subject_user_id) WHERE holds_money;
+CREATE UNIQUE INDEX IF NOT EXISTS aml_one_open_screening_case ON public.aml_cases(subject_user_id) WHERE origin = 'screening' AND status <> 'closed';
+
+CREATE TABLE IF NOT EXISTS public.aml_screenings (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  subject_user_id uuid NOT NULL,
+  trigger text NOT NULL CHECK (trigger IN ('onboarding', 'identity_verification', 'business_verification', 'payout_verification', 'pre_funding', 'pre_release', 'rescreen', 'manual')),
+  result text NOT NULL CHECK (result IN ('clear', 'potential_match', 'confirmed_match')),
+  disposition text CHECK (disposition IS NULL OR disposition IN ('discounted', 'confirmed_match')),
+  top_score numeric NOT NULL DEFAULT 0,
+  subjects jsonb NOT NULL DEFAULT '[]'::jsonb,
+  matches jsonb NOT NULL DEFAULT '[]'::jsonb,
+  flags jsonb NOT NULL DEFAULT '{}'::jsonb,
+  providers jsonb NOT NULL DEFAULT '[]'::jsonb,
+  case_id uuid REFERENCES public.aml_cases(id),
+  created_by uuid,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS aml_screenings_subject ON public.aml_screenings(subject_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.aml_alerts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  rule_code text NOT NULL CHECK (rule_code IN ('large_deal', 'velocity', 'structuring', 'repeat_counterparties', 'high_risk_cross_border', 'new_account_high_amount', 'failed_payments', 'quick_refund_after_funding', 'payout_name_mismatch')),
+  subject_user_id uuid NOT NULL,
+  deal_id uuid,
+  severity text NOT NULL CHECK (severity IN ('low', 'medium', 'high')),
+  details jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_case', 'closed')),
+  case_id uuid REFERENCES public.aml_cases(id),
+  dedupe_key text NOT NULL UNIQUE CHECK (length(dedupe_key) <= 300),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS aml_alerts_open ON public.aml_alerts(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS aml_alerts_subject ON public.aml_alerts(subject_user_id);
+
+-- Append-only case history: notes, evidence links, assignments, status moves, decisions, prepared case files.
+CREATE TABLE IF NOT EXISTS public.aml_case_notes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  case_id uuid NOT NULL REFERENCES public.aml_cases(id),
+  author_id uuid,
+  kind text NOT NULL CHECK (kind IN ('note', 'evidence_link', 'status_change', 'assignment', 'decision_proposed', 'decision_approved', 'decision_withdrawn', 'alert_linked', 'case_file_prepared', 'system')),
+  body text NOT NULL CHECK (length(body) BETWEEN 1 AND 4000),
+  url text CHECK (url IS NULL OR (url ~ '^https://' AND length(url) <= 1000)),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS aml_case_notes_case ON public.aml_case_notes(case_id, created_at);
+
+-- "Prepare suspicious-activity report": a compiled case file. Recorded as prepared, NEVER as filed.
+CREATE TABLE IF NOT EXISTS public.aml_case_files (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  case_id uuid NOT NULL REFERENCES public.aml_cases(id),
+  prepared_by uuid NOT NULL,
+  sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  summary jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'prepared_not_filed' CHECK (status = 'prepared_not_filed'),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Customer risk rating (staff only). Drives rescreen frequency and enhanced-due-diligence prompts.
+CREATE TABLE IF NOT EXISTS public.party_risk_ratings (
+  id uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE,
+  user_id uuid PRIMARY KEY,
+  level text NOT NULL CHECK (level IN ('low', 'medium', 'high')),
+  score integer NOT NULL CHECK (score BETWEEN 0 AND 100),
+  factors jsonb NOT NULL DEFAULT '[]'::jsonb,
+  edd_required boolean NOT NULL DEFAULT false,
+  last_screened_at timestamptz,
+  next_rescreen_at timestamptz NOT NULL DEFAULT now(),
+  computed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS party_risk_ratings_due ON public.party_risk_ratings(next_rescreen_at);
+
+-- ── Access: RLS on, staff read by role, no party access, writes by the service role only ─────────────────────────────
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['aml_list_uploads', 'aml_list_entries', 'aml_cases', 'aml_screenings', 'aml_alerts', 'aml_case_notes', 'aml_case_files', 'party_risk_ratings'] LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, anon, authenticated', t);
+    EXECUTE format('GRANT SELECT ON public.%I TO authenticated', t);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', t || '_staff_read', t);
+    EXECUTE format('CREATE POLICY %I ON public.%I FOR SELECT TO authenticated USING (public.aml_staff_reader(auth.uid()))', t || '_staff_read', t);
+    EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.%I', 'audit_' || t, t);
+    EXECUTE format('CREATE TRIGGER %I AFTER INSERT OR UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.write_audit_log()', 'audit_' || t, t);
+  END LOOP;
+END $$;
+REVOKE ALL ON public.aml_list_uploads, public.aml_case_notes, public.aml_case_files FROM service_role;
+GRANT SELECT, INSERT ON public.aml_list_uploads, public.aml_case_notes, public.aml_case_files TO service_role;  -- append-only
+REVOKE ALL ON public.aml_list_entries, public.aml_cases, public.aml_screenings, public.aml_alerts, public.party_risk_ratings FROM service_role;
+GRANT SELECT, INSERT, UPDATE ON public.aml_list_entries, public.aml_cases, public.aml_screenings, public.aml_alerts, public.party_risk_ratings TO service_role;  -- no DELETE
+
+-- ── Case guard: closing, decisions and lifting a money hold happen only inside aml_case_decide (four-eyes) ───────────
+CREATE OR REPLACE FUNCTION public.aml_cases_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF coalesce(current_setting('insight.aml_decision', true), 'off') = 'on' THEN RETURN NEW; END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status = 'closed' OR NEW.decision IS NOT NULL OR NEW.decided_by IS NOT NULL THEN RAISE EXCEPTION 'A new AML case starts open and undecided'; END IF;
+    RETURN NEW;
+  END IF;
+  IF OLD.status = 'closed' AND NEW.status <> 'closed' THEN RAISE EXCEPTION 'A closed AML case cannot be reopened; open a new case'; END IF;
+  IF NEW.status = 'closed' AND OLD.status <> 'closed' THEN RAISE EXCEPTION 'Closing an AML case needs a second staff member (four-eyes)'; END IF;
+  IF OLD.holds_money AND NOT NEW.holds_money THEN RAISE EXCEPTION 'Lifting a money hold needs a second staff member (four-eyes)'; END IF;
+  IF NEW.decision IS DISTINCT FROM OLD.decision OR NEW.decided_by IS DISTINCT FROM OLD.decided_by OR NEW.decided_at IS DISTINCT FROM OLD.decided_at
+     OR NEW.decision_proposed_by IS DISTINCT FROM OLD.decision_proposed_by THEN
+    RAISE EXCEPTION 'AML case decisions are recorded only through the four-eyes decision step';
+  END IF;
+  IF NEW.proposed_decision IS DISTINCT FROM OLD.proposed_decision OR NEW.proposed_by IS DISTINCT FROM OLD.proposed_by OR NEW.proposal_version IS DISTINCT FROM OLD.proposal_version THEN
+    RAISE EXCEPTION 'AML case proposals are recorded only through the proposal step';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE EXECUTE ON FUNCTION public.aml_cases_guard() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS aml_cases_guard ON public.aml_cases;
+CREATE TRIGGER aml_cases_guard BEFORE INSERT OR UPDATE ON public.aml_cases FOR EACH ROW EXECUTE FUNCTION public.aml_cases_guard();
+
+-- Opens (or reuses) the open screening case of a subject, puts a money hold on it and links the screening.
+CREATE OR REPLACE FUNCTION public.aml_open_screening_case(_subject uuid, _screening uuid, _title text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE cid uuid;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('aml_case:' || _subject::text));
+  SELECT id INTO cid FROM public.aml_cases WHERE subject_user_id = _subject AND origin = 'screening' AND status <> 'closed' FOR UPDATE;
+  IF cid IS NULL THEN
+    INSERT INTO public.aml_cases(subject_user_id, origin, title, holds_money) VALUES (_subject, 'screening', left(_title, 300), true) RETURNING id INTO cid;
+    INSERT INTO public.aml_case_notes(case_id, kind, body) VALUES (cid, 'system', 'Opened automatically: potential screening match. Money steps for this party are on hold until a four-eyes decision.');
+  ELSE
+    UPDATE public.aml_cases SET holds_money = true, updated_at = now() WHERE id = cid;
+    INSERT INTO public.aml_case_notes(case_id, kind, body) VALUES (cid, 'system', 'New potential screening match added to this case.');
+  END IF;
+  UPDATE public.aml_screenings SET case_id = cid WHERE id = _screening;
+  RETURN cid;
+END $$;
+REVOKE ALL ON FUNCTION public.aml_open_screening_case(uuid, uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_open_screening_case(uuid, uuid, text) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.aml_decision_allowed(c public.aml_cases, _decision text) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT coalesce(CASE _decision
+    WHEN 'discount' THEN c.origin = 'screening' AND c.decision IS NULL AND c.status <> 'closed'
+    WHEN 'confirm_match' THEN c.origin = 'screening' AND c.decision IS NULL AND c.status <> 'closed'
+    WHEN 'close' THEN c.status <> 'closed'
+    WHEN 'lift_hold' THEN c.holds_money AND c.decision IS NOT DISTINCT FROM 'confirmed_match'
+    ELSE false END, false)
+$$;
+
+-- Step 1 of four-eyes: a staff member proposes a decision with a reason (bumps proposal_version).
+CREATE OR REPLACE FUNCTION public.aml_case_propose(_case uuid, _actor uuid, _decision text, _reason text)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE c public.aml_cases; v integer;
+BEGIN
+  IF NOT public.aml_staff_reader(_actor) OR public.has_role(_actor, 'compliance') AND NOT (public.has_role(_actor, 'admin') OR public.has_role(_actor, 'super_admin')) THEN
+    RAISE EXCEPTION 'Your team level cannot decide AML cases';
+  END IF;
+  IF length(trim(coalesce(_reason, ''))) < 10 THEN RAISE EXCEPTION 'A reason of at least 10 characters is required'; END IF;
+  SELECT * INTO c FROM public.aml_cases WHERE id = _case FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'AML case not found'; END IF;
+  IF c.proposed_decision IS NOT NULL THEN RAISE EXCEPTION 'A decision is already proposed on this case'; END IF;
+  IF NOT public.aml_decision_allowed(c, _decision) THEN RAISE EXCEPTION 'This decision is not available for the case in its current state'; END IF;
+  PERFORM set_config('insight.aml_decision', 'on', true);
+  UPDATE public.aml_cases SET proposed_decision = _decision, proposed_by = _actor, proposed_at = now(), proposed_reason = left(_reason, 2000),
+    proposal_version = proposal_version + 1, status = CASE WHEN status = 'open' THEN 'under_review' ELSE status END, updated_at = now()
+    WHERE id = c.id RETURNING proposal_version INTO v;
+  PERFORM set_config('insight.aml_decision', 'off', true);
+  INSERT INTO public.aml_case_notes(case_id, author_id, kind, body) VALUES (c.id, _actor, 'decision_proposed', _decision || ': ' || left(_reason, 3000));
+  PERFORM public.staff_control_audit(_actor, 'AML_CASE_PROPOSE', 'aml_cases', c.id::text, NULL, jsonb_build_object('decision', _decision, 'version', v), _reason);
+  RETURN v;
+END $$;
+REVOKE ALL ON FUNCTION public.aml_case_propose(uuid, uuid, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_case_propose(uuid, uuid, text, text) TO service_role;
+
+-- Step 2: a DIFFERENT staff member approves the exact proposal (version), or the proposal is withdrawn/declined.
+CREATE OR REPLACE FUNCTION public.aml_case_decide(_case uuid, _actor uuid, _version integer, _approve boolean, _note text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE c public.aml_cases; d text; new_status text; new_hold boolean; new_decision text;
+BEGIN
+  IF NOT public.aml_staff_reader(_actor) OR public.has_role(_actor, 'compliance') AND NOT (public.has_role(_actor, 'admin') OR public.has_role(_actor, 'super_admin')) THEN
+    RAISE EXCEPTION 'Your team level cannot decide AML cases';
+  END IF;
+  IF length(trim(coalesce(_note, ''))) < 3 THEN RAISE EXCEPTION 'A note is required'; END IF;
+  SELECT * INTO c FROM public.aml_cases WHERE id = _case FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'AML case not found'; END IF;
+  IF c.proposed_decision IS NULL THEN RAISE EXCEPTION 'No decision is proposed on this case'; END IF;
+  IF c.proposal_version IS DISTINCT FROM _version THEN RAISE EXCEPTION 'The proposal changed since it was reviewed. Review it again'; END IF;
+  d := c.proposed_decision;
+  PERFORM set_config('insight.aml_decision', 'on', true);
+  IF NOT _approve THEN
+    UPDATE public.aml_cases SET proposed_decision = NULL, proposed_by = NULL, proposed_at = NULL, proposed_reason = NULL, updated_at = now() WHERE id = c.id;
+    PERFORM set_config('insight.aml_decision', 'off', true);
+    INSERT INTO public.aml_case_notes(case_id, author_id, kind, body) VALUES (c.id, _actor, 'decision_withdrawn', d || ': ' || left(_note, 3000));
+    PERFORM public.staff_control_audit(_actor, 'AML_CASE_DECLINE', 'aml_cases', c.id::text, NULL, jsonb_build_object('decision', d), _note);
+    RETURN jsonb_build_object('approved', false, 'decision', d);
+  END IF;
+  IF c.proposed_by = _actor THEN PERFORM set_config('insight.aml_decision', 'off', true); RAISE EXCEPTION 'A second staff member must approve this decision'; END IF;
+  IF NOT public.aml_decision_allowed(c, d) THEN PERFORM set_config('insight.aml_decision', 'off', true); RAISE EXCEPTION 'This decision is no longer available for the case'; END IF;
+  new_status := CASE d WHEN 'discount' THEN 'closed' WHEN 'confirm_match' THEN 'escalated' WHEN 'close' THEN 'closed' ELSE c.status END;
+  new_hold := CASE d WHEN 'discount' THEN false WHEN 'confirm_match' THEN true WHEN 'lift_hold' THEN false
+    ELSE (c.decision IS NOT DISTINCT FROM 'confirmed_match' AND c.holds_money) END;
+  new_decision := CASE d WHEN 'discount' THEN 'discounted' WHEN 'confirm_match' THEN 'confirmed_match' WHEN 'close' THEN coalesce(c.decision, 'closed_no_action') ELSE c.decision END;
+  UPDATE public.aml_cases SET status = new_status, holds_money = new_hold, decision = new_decision, decided_by = _actor, decision_proposed_by = c.proposed_by,
+    decided_at = now(), decision_reason = left(_note, 2000), closed_at = CASE WHEN new_status = 'closed' THEN now() ELSE closed_at END,
+    proposed_decision = NULL, proposed_by = NULL, proposed_at = NULL, proposed_reason = NULL, updated_at = now() WHERE id = c.id;
+  PERFORM set_config('insight.aml_decision', 'off', true);
+  IF d = 'discount' THEN UPDATE public.aml_screenings SET disposition = 'discounted' WHERE case_id = c.id AND result = 'potential_match' AND disposition IS NULL; END IF;
+  IF d = 'confirm_match' THEN UPDATE public.aml_screenings SET disposition = 'confirmed_match', result = 'confirmed_match' WHERE case_id = c.id AND result = 'potential_match' AND disposition IS NULL; END IF;
+  IF new_status = 'closed' THEN UPDATE public.aml_alerts SET status = 'closed', updated_at = now() WHERE case_id = c.id AND status <> 'closed'; END IF;
+  INSERT INTO public.aml_case_notes(case_id, author_id, kind, body) VALUES (c.id, _actor, 'decision_approved', d || ' (proposed by another staff member): ' || left(_note, 3000));
+  PERFORM public.staff_control_audit(_actor, 'AML_CASE_DECIDE', 'aml_cases', c.id::text, jsonb_build_object('status', c.status, 'holds_money', c.holds_money, 'decision', c.decision),
+    jsonb_build_object('status', new_status, 'holds_money', new_hold, 'decision', new_decision, 'proposed_by', c.proposed_by), _note);
+  RETURN jsonb_build_object('approved', true, 'decision', d, 'status', new_status, 'holds_money', new_hold);
+END $$;
+REVOKE ALL ON FUNCTION public.aml_case_decide(uuid, uuid, integer, boolean, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_case_decide(uuid, uuid, integer, boolean, text) TO service_role;
+
+-- ── Money hold: a party with an open potential or confirmed match cannot fund, be paid out or be released to ─────────
+CREATE OR REPLACE FUNCTION public.aml_party_on_hold(_user uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT _user IS NOT NULL AND EXISTS (SELECT 1 FROM public.aml_cases WHERE subject_user_id = _user AND holds_money)
+$$;
+REVOKE ALL ON FUNCTION public.aml_party_on_hold(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.aml_party_on_hold(uuid) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.guard_money_during_aml_hold() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE d record; beneficiary uuid;
+BEGIN
+  IF NEW.kind NOT IN ('funding', 'release') OR NEW.status NOT IN ('pending', 'processing', 'succeeded') THEN RETURN NEW; END IF;
+  -- Release confirmations: only the change to succeeded is checked (a payout cannot complete while on hold).
+  IF TG_OP = 'UPDATE' AND (NEW.kind <> 'release' OR NEW.status <> 'succeeded' OR OLD.status = 'succeeded') THEN RETURN NEW; END IF;
+  SELECT buyer_id, seller_id INTO d FROM public.deals WHERE id = NEW.deal_id;
+  IF NEW.payout_split_id IS NOT NULL THEN SELECT beneficiary_id INTO beneficiary FROM public.deal_payout_splits WHERE id = NEW.payout_split_id; END IF;
+  IF public.aml_party_on_hold(d.buyer_id) OR public.aml_party_on_hold(d.seller_id) OR public.aml_party_on_hold(beneficiary) THEN
+    RAISE EXCEPTION 'Money step paused: compliance review in progress for a party of this deal';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE EXECUTE ON FUNCTION public.guard_money_during_aml_hold() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS guard_money_during_aml_hold ON public.deal_transactions;
+CREATE TRIGGER guard_money_during_aml_hold BEFORE INSERT OR UPDATE OF status ON public.deal_transactions
+  FOR EACH ROW EXECUTE FUNCTION public.guard_money_during_aml_hold();
+
+-- Auto-release skips deals with a party on hold (same technique as 0006/0048: patch the live definition, refuse if unexpected).
+DO $$
+DECLARE def text; needle text := 'AND auto_release_at IS NOT NULL AND auto_release_at <= now()';
+BEGIN
+  SELECT pg_get_functiondef(oid) INTO def FROM pg_proc WHERE oid = 'public.run_auto_release()'::regprocedure;
+  IF position('aml_party_on_hold' in def) > 0 THEN RETURN; END IF;
+  IF position(needle in def) = 0 THEN RAISE EXCEPTION 'Unexpected auto-release function; refusing to alter it'; END IF;
+  def := replace(def, needle, needle || E'\n           AND NOT public.aml_party_on_hold(deals.buyer_id) AND NOT public.aml_party_on_hold(deals.seller_id)');
+  EXECUTE def;
+END $$;
