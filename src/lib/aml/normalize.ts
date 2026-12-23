@@ -5,7 +5,8 @@
  *   tashkeel removed), "al"/"el"/"ال" article dropped, punctuation removed; then Jaro-Winkler per token.
  * - Across scripts: both names are reduced to a consonant skeleton (Arabic letters mapped to Latin consonants; Latin vowels,
  *   w/y after the first letter and doubled letters removed), so "Zaid Qamar" and "زيد قمر" compare as "zd kmr".
- * Scores are 0..1. This is a screening aid that produces POTENTIAL matches for a person to review, never a decision.
+ * Scores are 0..1. Cross-script token scores are capped by skeleton length (never 1.0). This is a screening aid that
+ * produces potential matches for a person to review, never a decision.
  */
 
 const ARABIC_RANGE = /[\u0600-\u06FF]/;
@@ -19,7 +20,7 @@ export function hasArabic(s: string): boolean {
 export function nameTokens(raw: string): string[] {
   let s = String(raw ?? "").normalize("NFKC");
   s = s.replace(TASHKEEL, "").replace(/\u0640/g, "");
-  s = s.replace(/[أإآٱ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/ؤ/g, "و").replace(/ئ/g, "ي").replace(/ء/g, "");
+  s = s.replace(/[أإآٱ]/g, "ا").replace(/[ىی]/g, "ي").replace(/ک/g, "ك").replace(/[ةۀە]/g, "ه").replace(/ؤ/g, "و").replace(/ئ/g, "ي").replace(/ء/g, "");
   s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   s = s.replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/-/g, " ");
   const tokens = s.split(/\s+/).filter(Boolean);
@@ -77,25 +78,48 @@ export function jaroWinkler(a: string, b: string): number {
   return jaro + prefix * 0.1 * (1 - jaro);
 }
 
-function directional(from: string[], to: string[]): number {
-  if (!from.length || !to.length) return 0;
-  let total = 0;
-  for (const t of from) total += Math.max(...to.map((u) => jaroWinkler(t, u)));
-  return total / from.length;
+/** Similarity of two single tokens. Across scripts the consonant skeleton is compared and CAPPED by its length, so a
+ * short skeleton ("عمر" and "Amir" are both "mr") never counts as a certain match. */
+export function tokenSimilarity(a: string, b: string): number {
+  const sameScript = hasArabic(a) === hasArabic(b);
+  const sa = skeleton(a), sb = skeleton(b);
+  const skel = sa && sb ? jaroWinkler(sa, sb) : 0;
+  if (sameScript) {
+    const direct = jaroWinkler(a, b);
+    // Skeletons lose information; within one script they only support a direct comparison, never beat it by much.
+    return Math.max(direct, Math.min(skel, direct + 0.05));
+  }
+  const len = Math.min(sa.length, sb.length);
+  const cap = len <= 2 ? 0.8 : len === 3 ? 0.9 : 0.95;
+  return Math.min(skel, cap);
 }
 
+function best(from: string[], to: string[]): number[] {
+  return from.map((t) => Math.max(...to.map((u) => tokenSimilarity(t, u))));
+}
+
+export type NameMatch = { score: number; entryCoverage: number; entryTokens: number; crossScript: boolean };
+
 /**
- * Similarity of two names 0..1: the average of both token directions (so an extra middle name lowers the score a little
- * but never hides a match), computed on same-script tokens and on consonant skeletons; the higher one counts.
+ * Compares a screened name with a list entry name. score: average of both token directions (an extra middle name lowers
+ * it a little but never hides a match). entryCoverage: the weakest entry token's best match in the screened name (every
+ * token of the listed name must be present for a strong match).
  */
+export function matchNames(subject: string, entry: string): NameMatch {
+  const ts = nameTokens(subject), te = nameTokens(entry);
+  if (!ts.length || !te.length) return { score: 0, entryCoverage: 0, entryTokens: te.length, crossScript: false };
+  const se = best(ts, te), es = best(te, ts);
+  const avg = (x: number[]) => x.reduce((a, b) => a + b, 0) / x.length;
+  const round = (n: number) => Math.round(Math.min(1, n) * 1000) / 1000;
+  return {
+    score: round((avg(se) + avg(es)) / 2),
+    entryCoverage: round(Math.min(...es)),
+    entryTokens: te.length,
+    crossScript: hasArabic(ts.join("")) !== hasArabic(te.join("")),
+  };
+}
+
+/** Similarity of two names 0..1 (see matchNames). */
 export function nameSimilarity(a: string, b: string): number {
-  const ta = nameTokens(a), tb = nameTokens(b);
-  if (!ta.length || !tb.length) return 0;
-  const sameScript = hasArabic(ta.join("")) === hasArabic(tb.join(""));
-  const direct = sameScript ? (directional(ta, tb) + directional(tb, ta)) / 2 : 0;
-  const sa = ta.map(skeleton).filter(Boolean), sb = tb.map(skeleton).filter(Boolean);
-  const skel = sa.length && sb.length ? (directional(sa, sb) + directional(sb, sa)) / 2 : 0;
-  // Skeletons lose information; within one script they only support, never beat, a direct comparison by much.
-  const score = sameScript ? Math.max(direct, Math.min(skel, direct + 0.05)) : skel;
-  return Math.round(Math.min(1, score) * 1000) / 1000;
+  return matchNames(a, b).score;
 }

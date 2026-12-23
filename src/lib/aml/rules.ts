@@ -14,7 +14,10 @@ export const RULE_CODES = [
 ] as const;
 export type RuleCode = (typeof RULE_CODES)[number];
 
-export const RULE_LABELS: Record<RuleCode, readonly [string, string]> = {
+/** Alert codes: the monitoring rules plus "screening_review" (a weaker screening match, reviewed without a money hold). */
+export type AlertCode = RuleCode | "screening_review";
+export const RULE_LABELS: Record<AlertCode, readonly [string, string]> = {
+  screening_review: ["Screening match for review (no hold)", "تطابق فحص للمراجعة (دون إيقاف)"],
   large_deal: ["Large single deal", "صفقة واحدة كبيرة"],
   velocity: ["Many deals in a short time", "صفقات كثيرة في وقت قصير"],
   structuring: ["Deals split just under a threshold", "تقسيم الصفقات تحت الحد مباشرة"],
@@ -29,6 +32,7 @@ export const RULE_LABELS: Record<RuleCode, readonly [string, string]> = {
 const currencies = ["SAR", "BHD", "KWD", "OMR", "AED", "QAR", "USD"] as const;
 export const rulesSchema = z.object({
   matchThreshold: z.number().min(0.7).max(1),
+  holdThreshold: z.number().min(0.85).max(1),
   largeDealSar: z.number().positive().max(1e10),
   largeDealByCurrency: z.record(z.enum(currencies), z.number().positive().max(1e10)),
   velocityCount: z.number().int().min(2).max(1000),
@@ -53,6 +57,7 @@ export type AmlRules = z.infer<typeof rulesSchema>;
 /** Starting values (fictional calibration, to be set by the compliance officer through an approved proposal). */
 export const DEFAULT_AML_RULES: AmlRules = {
   matchThreshold: 0.88,
+  holdThreshold: 0.95,
   largeDealSar: 375_000,
   largeDealByCurrency: {},
   velocityCount: 5, velocityHours: 24,

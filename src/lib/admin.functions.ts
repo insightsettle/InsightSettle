@@ -74,6 +74,12 @@ export const listPlatformUsers = createServerFn({ method: "GET" })
     });
   });
 
+/** Whether the acting staff member may see AML details (support level may not). */
+async function actorSeesAml(context: any) {
+  const [{ staffLevelFor }, { canReadAml }] = await Promise.all([import("@/lib/staff-auth.server"), import("@/lib/aml/access")]);
+  return canReadAml(await staffLevelFor(context));
+}
+
 export const setVerificationStatus = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: { userId: string; status: string }) =>
@@ -86,7 +92,7 @@ export const setVerificationStatus = createServerFn({ method: "POST" })
     if (data.status === "verified") {
       // AML: identity verification screens the person (and any business, authorised person and payout holder).
       const [{ screenBeforeVerification }, notify] = await Promise.all([import("./aml.server"), import("./notify.server")]);
-      await screenBeforeVerification(admin, data.userId, "identity_verification", context.userId, notify);
+      await screenBeforeVerification(admin, data.userId, "identity_verification", context.userId, notify, { actorSeesAml: await actorSeesAml(context) });
     }
     const { error } = await admin
       .from("profiles")
@@ -126,7 +132,7 @@ export const verifyBusinessProfile = createServerFn({ method: 'POST' })
   .handler(async ({ data, context }) => {
     const admin = await assertStaff(context, "support");
     const [{ verifyMemberRecord }, { screenBeforeVerification }, notify] = await Promise.all([import('./staff-verification.server'), import('./aml.server'), import('./notify.server')]);
-    await screenBeforeVerification(admin, data.userId, 'business_verification', context.userId, notify);
+    await screenBeforeVerification(admin, data.userId, 'business_verification', context.userId, notify, { actorSeesAml: await actorSeesAml(context) });
     return verifyMemberRecord(admin, context.userId, data.userId, 'business', false);
   });
 
@@ -136,7 +142,7 @@ export const verifyPayoutAccount = createServerFn({ method: 'POST' })
   .handler(async ({ data, context }) => {
     const admin = await assertStaff(context, "finance");
     const [{ verifyMemberRecord }, { getPaymentProvider }, { screenBeforeVerification }, notify] = await Promise.all([import('./staff-verification.server'), import('./payment-provider.server'), import('./aml.server'), import('./notify.server')]);
-    await screenBeforeVerification(admin, data.userId, 'payout_verification', context.userId, notify);
+    await screenBeforeVerification(admin, data.userId, 'payout_verification', context.userId, notify, { actorSeesAml: await actorSeesAml(context) });
     return verifyMemberRecord(admin, context.userId, data.userId, 'payout', !getPaymentProvider().connected);
   });
 
@@ -534,14 +540,19 @@ export const listAuditLog = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const db = await assertStaff(context);
-    const { data, error } = await db
+    const [{ staffLevelFor }, { canReadAml, isAmlAuditRow }] = await Promise.all([import("@/lib/staff-auth.server"), import("@/lib/aml/access")]);
+    const amlAccess = canReadAml(await staffLevelFor(context));
+    let query = db
       .from("audit_logs")
       .select("id,user_id,action,entity,entity_id,old_value,new_value,created_at")
       .order("created_at", { ascending: false })
       .limit(500);
+    // Staff without AML access (support level) never see AML history rows (tables or AML_* actions).
+    if (!amlAccess) query = query.not("entity", "in", "(aml_cases,aml_screenings,aml_alerts,aml_case_notes,aml_case_files,aml_list_entries,aml_list_uploads,party_risk_ratings)").not("action", "like", "AML\\_%");
+    const { data, error } = await query;
     if (error) throw error;
     const emails = await emailMap(db);
-    return (data ?? []).map((r: any) => ({
+    return (data ?? []).filter((r: any) => amlAccess || !isAmlAuditRow(r)).map((r: any) => ({
       id: r.id as string,
       actor: r.user_id ? (emails[r.user_id] ?? r.user_id) : "System",
       action: r.action as string,

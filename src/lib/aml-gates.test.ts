@@ -1,18 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import { MONEY_HOLD_MESSAGE } from "./aml/cases";
-import { amlMoneyGate, heldDealIds, runAmlJobs, screenBeforeVerification, screenParty } from "./aml.server";
+import { amlMoneyGate, heldDealIds, isAmlNotInstalled, runAmlJobs, screenBeforeVerification, screenParty } from "./aml.server";
 import { amlTables, fakeDataApi } from "./test-support/fake-data-api";
 
 // Fictional people and lists only.
 const BUYER = "buyer-1", SELLER = "seller-1", STAFF = "staff-1";
-const list = (name: string, category = "sanctions") => ({ id: crypto.randomUUID(), list_code: "test_list", category, name, aliases: [], country: null, date_of_birth: null, reference: "REF-T", active: true });
-function setup(sellerName = "Layla Nour Trading", entries = [list("Zaid Qamar")]) {
+const DOB = "1980-01-01";
+const list = (name: string, category = "sanctions", date_of_birth: string | null = DOB) => ({ id: crypto.randomUUID(), list_code: "test_list", category, name, aliases: [], country: null, date_of_birth, reference: "REF-T", active: true });
+function setup(sellerName = "Layla Nour Trading", entries = [list("Zaid Qamar")], sellerDob: string | null = DOB) {
   const api = amlTables({
     aml_list_entries: entries,
     profiles: [
       { id: BUYER, full_name: "Fictional Buyer", verification_status: "verified", country: "SA", created_at: "2025-01-01T00:00:00Z" },
-      { id: SELLER, full_name: sellerName, verification_status: "verified", country: "SA", created_at: "2025-01-01T00:00:00Z" },
+      { id: SELLER, full_name: sellerName, verification_status: "verified", country: "SA", date_of_birth: sellerDob, created_at: "2025-01-01T00:00:00Z" },
     ],
     deals: [{ id: "deal-1", ref: "DL-1", buyer_id: BUYER, seller_id: SELLER, amount: 1000, currency: "SAR", created_at: new Date().toISOString(), supplier_country: "SA", delivery_country: "SA", status: "held" }],
   });
@@ -29,7 +30,7 @@ describe("AML money gate", () => {
     expect(api.tables["party_risk_ratings"]!.map((r) => r["level"])).toEqual(["low", "low"]);
   });
 
-  it("a potential match (Arabic spelling of a listed name) holds the money step, opens one case and tells staff only", async () => {
+  it("a strong match (Arabic spelling of a listed name, same date of birth) holds the money step, opens one case and tells staff only", async () => {
     const { api, notify, sent } = setup("زيد قمر");
     const r = await screenParty(api, SELLER, "pre_release", BUYER, notify);
     expect(r.result).toBe("potential_match");
@@ -42,7 +43,7 @@ describe("AML money gate", () => {
     expect(MONEY_HOLD_MESSAGE).not.toMatch(/sanction|match|list/i);
   });
 
-  it("a match staff already discounted (same entry, same name) is not raised again", async () => {
+  it("a match staff already discounted (same listed name, same screened name) is not raised again", async () => {
     const { api } = setup("Zaid Qamar");
     await screenParty(api, SELLER, "pre_release", null);
     const s = api.tables["aml_screenings"]![0]!; s["disposition"] = "discounted";
@@ -90,5 +91,70 @@ describe("scheduled AML jobs", () => {
 
   it("reports not installed instead of failing before migration 0051", async () => {
     expect(await runAmlJobs(fakeDataApi({ platform_settings: [{ id: true }] }))).toEqual({ installed: false, screened: 0, matches: 0, alerts: 0 });
+  });
+});
+
+describe("QA fixes in the AML server layer", () => {
+  it("H3: a weaker match (same 2-token name, no date of birth) creates a review alert but no case and no hold", async () => {
+    const { api } = setup("Zaid Qamar", [list("Zaid Qamar", "sanctions", null)], null);
+    const gate = await amlMoneyGate(api, { userIds: [BUYER, SELLER], step: "release", screen: [SELLER] });
+    expect(gate).toEqual({ ok: true, installed: true });
+    expect(api.tables["aml_cases"]).toHaveLength(0);
+    expect(api.tables["aml_alerts"]!.map((a) => a.rule_code)).toEqual(["screening_review"]);
+    await amlMoneyGate(api, { userIds: [SELLER], step: "release", screen: [SELLER] });
+    expect(api.tables["aml_alerts"]).toHaveLength(1);
+  });
+
+  it("M1: after a list REPLACE (same person, new entry id) a discounted false positive stays discounted", async () => {
+    const { api } = setup("Zaid Qamar");
+    await screenParty(api, SELLER, "pre_release", null);
+    api.tables["aml_screenings"]![0]!["disposition"] = "discounted";
+    Object.assign(api.tables["aml_cases"]![0]!, { status: "closed", holds_money: false, decision: "discounted" });
+    api.tables["aml_list_entries"]![0]!["active"] = false;
+    api.tables["aml_list_entries"]!.push(list("Zaid Qamar"));
+    expect((await screenParty(api, SELLER, "rescreen", null)).result).toBe("clear");
+    expect((await amlMoneyGate(api, { userIds: [BUYER, SELLER], step: "release" })).ok).toBe(true);
+  });
+
+  it("M2: lifting the hold of a confirmed match survives the next rescreen; a NEW different match holds again", async () => {
+    const { api } = setup("Zaid Qamar");
+    await screenParty(api, SELLER, "pre_release", null);
+    Object.assign(api.tables["aml_screenings"]![0]!, { disposition: "confirmed_match", result: "confirmed_match" });
+    Object.assign(api.tables["aml_cases"]![0]!, { status: "escalated", decision: "confirmed_match", holds_money: false });
+    expect(await amlMoneyGate(api, { userIds: [BUYER, SELLER], step: "release", screen: [BUYER, SELLER] })).toEqual({ ok: true, installed: true });
+    expect(api.tables["aml_cases"]![0]!["holds_money"]).toBe(false);
+    api.tables["aml_list_entries"]!.push({ ...list("Zaid Qamar"), list_code: "another_list" });
+    expect((await amlMoneyGate(api, { userIds: [SELLER], step: "release", screen: [SELLER] })).ok).toBe(false);
+  });
+
+  it("H1: deals whose auction organiser (split beneficiary) is on hold are held; others are not", async () => {
+    const ORG = "organiser-1";
+    const { api } = setup();
+    api.tables["deal_payout_splits"]!.push({ deal_id: "deal-auction", beneficiary_id: ORG });
+    api.tables["deals"]!.push({ id: "deal-auction", buyer_id: BUYER, seller_id: SELLER });
+    api.tables["aml_cases"]!.push({ id: "c-org", subject_user_id: ORG, holds_money: true, status: "open", origin: "screening" });
+    expect(await heldDealIds(api, ["deal-1", "deal-auction"])).toEqual(new Set(["deal-auction"]));
+  });
+
+  it("LOW: fail-open only for a confirmed missing AML install; other schema errors fail closed", async () => {
+    expect(isAmlNotInstalled({ code: "42703", message: "column deals.foo does not exist" })).toBe(false);
+    expect(isAmlNotInstalled({ code: "PGRST202", message: "Could not find the function public.anything in the schema cache" })).toBe(false);
+    expect(isAmlNotInstalled({ code: "PGRST204", message: "Could not find the 'x' column of 'deals' in the schema cache" })).toBe(false);
+    expect(isAmlNotInstalled({ code: "PGRST205", message: "Could not find the table 'public.aml_cases' in the schema cache" })).toBe(true);
+    // Tables installed (probe says so) but one query reports a missing relation: refuse the money step.
+    const { api } = setup();
+    const odd = { ...api, from: (t: string) => (t === "aml_cases" ? { select: () => ({ in: () => ({ eq: async () => ({ data: null, error: { code: "42P01", message: 'relation "aml_cases" does not exist' } }) }) }) } : api.from(t)) };
+    expect((await amlMoneyGate(odd, { userIds: [BUYER], step: "payout" })).ok).toBe(false);
+    // Really not installed (no AML tables, no probe function): skipped.
+    const none = fakeDataApi({ platform_settings: [{ id: true }], profiles: [] });
+    expect(await amlMoneyGate(none, { userIds: [BUYER], step: "release", screen: [BUYER] })).toEqual({ ok: true, installed: false });
+  });
+
+  it("M6: staff without AML access get a neutral message (no match, no case reference)", async () => {
+    const { api, notify } = setup("Zaid Qamar");
+    const err = await screenBeforeVerification(api, SELLER, "identity_verification", STAFF, notify, { actorSeesAml: false }).catch((e) => e as Error);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/paused for review/);
+    expect((err as Error).message).not.toMatch(/match|AML-|case/i);
   });
 });

@@ -307,17 +307,24 @@ export async function simulateProviderConfirm(admin: any, notify: any, transacti
   // Payouts of deals with a party on AML hold stay processing (confirmed after a four-eyes decision lifts the hold).
   const releaseDeals: string[] = ((txs ?? []) as { kind: string; deal_id: string }[]).filter((t) => t.kind === "release").map((t) => String(t.deal_id));
   const { heldDealIds } = await import("./aml.server");
-  const held = releaseDeals.length ? await heldDealIds(admin, [...new Set(releaseDeals)]) : new Set<string>();
+  // If the hold check itself fails, no payout is confirmed this round (fail closed); they stay processing for the sweep.
+  const held = releaseDeals.length ? await heldDealIds(admin, [...new Set(releaseDeals)]).catch(() => new Set(releaseDeals)) : new Set<string>();
   for (const t of txs ?? []) {
     if (t.kind === "release" && held.has(String(t.deal_id))) continue;
-    await settleTransactionCore(admin, notify, {
-      transactionId: t.id,
-      outcome: "succeeded",
-      providerRef: `SIM-${String(t.id).replace(/-/g, "").slice(0, 8).toUpperCase()}`,
-      reason: SIMULATED_CONFIRMATION,
-      actorId: null,
-    });
-    n += 1;
+    // One failing confirmation (e.g. a payout refused by the AML database guard) must not stop the others; it stays
+    // processing and the sweep retries it.
+    try {
+      await settleTransactionCore(admin, notify, {
+        transactionId: t.id,
+        outcome: "succeeded",
+        providerRef: `SIM-${String(t.id).replace(/-/g, "").slice(0, 8).toUpperCase()}`,
+        reason: SIMULATED_CONFIRMATION,
+        actorId: null,
+      });
+      n += 1;
+    } catch (e) {
+      console.error("simulated confirmation failed", t.id, e instanceof Error ? e.message : "error");
+    }
   }
   return n;
 }
@@ -359,7 +366,8 @@ export async function sweepSimulatedTransactions(admin: any, notify: any) {
   // Payouts held by an AML review are left out before taking this round's 20, so they cannot starve the sweep.
   const all = (data ?? []) as { id: string; kind: string; fx_quote_id: string | null; deal_id: string }[];
   const { heldDealIds } = await import("./aml.server");
-  const heldReleases = all.some((r) => r.kind === "release") ? await heldDealIds(admin, [...new Set(all.filter((r) => r.kind === "release").map((r) => r.deal_id))]) : new Set<string>();
+  const releaseIds = [...new Set(all.filter((r) => r.kind === "release").map((r) => r.deal_id))];
+  const heldReleases = releaseIds.length ? await heldDealIds(admin, releaseIds).catch(() => new Set(releaseIds)) : new Set<string>();
   const rows = all.filter((r) => !(r.kind === "release" && heldReleases.has(r.deal_id))).slice(0, 20);
   const funding = rows.filter((r) => r.kind === "funding");
   let card = new Set<string>();

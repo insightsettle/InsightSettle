@@ -6,7 +6,7 @@
 export const SAR_DISCLAIMER_EN =
   "Case file prepared for review by the compliance officer. Not filed. The decision to file a suspicious-activity report with the Financial Intelligence Unit is made by the responsible compliance officer.";
 export const SAR_DISCLAIMER_AR =
-  "ملف حالة مُعدّ لمراجعة مسؤول الامتثال. لم يُرفع. قرار رفع بلاغ عن نشاط مشبوه إلى وحدة المعلومات المالية يتخذه مسؤول الامتثال المختص.";
+  "ملف قضية مُعدّ لمراجعة مسؤول الامتثال. لم يُرفع. قرار رفع بلاغ عن نشاط مشبوه إلى وحدة المعلومات المالية يتخذه مسؤول الامتثال المختص.";
 
 export type CaseFileInput = {
   case: Record<string, unknown>;

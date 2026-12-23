@@ -72,7 +72,7 @@ export function amlTables(extra: Record<string, Row[]> = {}) {
   const tables: Record<string, Row[]> = {
     platform_settings: [{ id: true, aml_rules: {}, record_retention_years: 10, customer_mfa_release_threshold_sar: null }],
     aml_list_entries: [], aml_screenings: [], aml_cases: [], aml_alerts: [], aml_case_notes: [], party_risk_ratings: [],
-    profiles: [], business_profiles: [], payout_accounts: [], deals: [], deal_transactions: [], fx_rates: [{ code: "SAR", provider_rate: 1 }], ...extra,
+    profiles: [], business_profiles: [], payout_accounts: [], deals: [], deal_transactions: [], deal_payout_splits: [], fx_rates: [{ code: "SAR", provider_rate: 1 }], ...extra,
   };
   const rpc = {
     aml_open_screening_case: (a: { _subject: string; _screening: string; _title: string }, t: Record<string, Row[]>) => {
@@ -82,6 +82,7 @@ export function amlTables(extra: Record<string, Row[]> = {}) {
       const s = t["aml_screenings"]!.find((x) => x["id"] === a._screening); if (s) s["case_id"] = c["id"];
       return c["id"];
     },
+    aml_installed: (_a: unknown, t: Record<string, Row[]>) => ["aml_list_entries", "aml_screenings", "aml_cases", "aml_alerts", "aml_case_notes", "party_risk_ratings"].every((n) => n in t),
     aml_parties_due: (a: { _limit: number }, t: Record<string, Row[]>) =>
       t["profiles"]!.filter((p) => p["full_name"] && !t["party_risk_ratings"]!.some((r) => r["user_id"] === p["id"] && r["next_rescreen_at"] > new Date().toISOString())).slice(0, a._limit).map((p) => ({ user_id: p["id"] })),
   };

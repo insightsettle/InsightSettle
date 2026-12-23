@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { allowedDecisions, applyDecision, caseDecisionStep, canMoveStatus, type CaseRow } from "./cases";
-import { nameSimilarity, normalizeName, skeleton } from "./normalize";
+import { nameSimilarity, normalizeName, skeleton, tokenSimilarity } from "./normalize";
 import { rateParty } from "./risk-rating";
 import { retentionUntil, underRetention } from "./retention";
 import { DEFAULT_AML_RULES, effectiveRules, evaluateMonitoringRules, type MonDeal, type MonParty } from "./rules";
 import { buildCaseFile, caseFileLines, maskIban } from "./sar";
-import { externalVendorStub, localListProvider, parseListCsv, runScreening, type ListEntry } from "./screening";
+import { DEFAULT_MATCH_THRESHOLD, externalVendorStub, localListProvider, matchKey, matchStrength, parseListCsv, runScreening, type ListEntry } from "./screening";
 
 // Every name, list and country here is fictional ("XA"/"XB" are not real country codes).
 const entry = (over: Partial<ListEntry>): ListEntry => ({ id: crypto.randomUUID(), list_code: "test_list", category: "sanctions", name: "", aliases: [], country: null, date_of_birth: null, reference: "REF-1", active: true, ...over });
@@ -17,11 +17,21 @@ describe("name normalisation (Arabic and Latin)", () => {
     expect(normalizeName("Zaïd  Al-Qamar")).toBe("zaid qamar");
     expect(normalizeName("فاطمة")).toBe("فاطمه");
   });
-  it("matches across scripts through consonant skeletons", () => {
+  it("matches across scripts through consonant skeletons, capped so a cross-script match is never certain", () => {
     expect(skeleton("zaid")).toBe(skeleton("زيد"));
     expect(skeleton("qamar")).toBe(skeleton("قمر"));
-    expect(nameSimilarity("Zaid Qamar", "زيد قمر")).toBeGreaterThanOrEqual(0.95);
-    expect(nameSimilarity("Yousef Fahad", "يوسف فهد")).toBeGreaterThanOrEqual(0.9);
+    expect(nameSimilarity("Zaid Qamar", "زيد قمر")).toBeGreaterThanOrEqual(0.8);
+    expect(nameSimilarity("Zaid Qamar", "زيد قمر")).toBeLessThan(0.95);
+    expect(nameSimilarity("Abdulrahman Mansoori", "عبدالرحمن المنصوري")).toBeGreaterThanOrEqual(0.9);
+    expect(nameSimilarity("Abdulrahman Mansoori", "عبدالرحمن المنصوري")).toBeLessThan(1);
+  });
+  it("H3: short cross-script skeletons never score 1.0 (QA: عمر علي vs Amir Ali)", () => {
+    expect(skeleton("عمر")).toBe(skeleton("amir"));
+    expect(tokenSimilarity("عمر", "Amir")).toBeLessThanOrEqual(0.8);
+    expect(nameSimilarity("عمر علي", "Amir Ali")).toBeLessThan(DEFAULT_MATCH_THRESHOLD);
+  });
+  it("normalises Persian yeh and kaf (ی ک) like Arabic ي ك", () => {
+    expect(normalizeName("علی کریم")).toBe(normalizeName("علي كريم"));
   });
   it("tolerates spelling variants but separates different names", () => {
     expect(nameSimilarity("Mohammed Fictional Trader", "Mohamed Fictional Trader")).toBeGreaterThan(0.9);
@@ -36,10 +46,31 @@ describe("screening providers", () => {
     entry({ name: "Testland", category: "high_risk_country", country: "XA" }),
     entry({ name: "Inactive Person", active: false }),
   ];
-  it("local list: a fuzzy name match is a POTENTIAL match, never confirmed", async () => {
-    const r = await localListProvider(lists).screen([{ userId: "u", kind: "person", name: "زيد قمر", country: "SA" }]);
+  it("H3: an Arabic spelling with the SAME date of birth holds (strong); without a date of birth it is review-only", async () => {
+    const r = await localListProvider(lists).screen([{ userId: "u", kind: "person", name: "زيد قمر", country: "SA", dateOfBirth: "1980-01-01" }]);
     expect(r.connected && r.result).toBe("potential_match");
-    if (r.connected) expect(r.matches[0]).toMatchObject({ category: "sanctions", basis: "name" });
+    if (r.connected) expect(r.matches[0]).toMatchObject({ category: "sanctions", basis: "name", strength: "strong", dob: "match" });
+    const noDob = await localListProvider(lists).screen([{ userId: "u", kind: "person", name: "زيد قمر", country: "SA" }]);
+    expect(noDob.connected && noDob.result).toBe("clear");
+  });
+  it("H3: strength rules — corroboration needed for short names, contradictions never hold, PEP never holds", () => {
+    const exact2 = { score: 1, entryCoverage: 1, entryTokens: 2, crossScript: false };
+    const base = { category: "sanctions" as const, holdThreshold: 0.95, reviewThreshold: 0.88 };
+    expect(matchStrength(exact2, { ...base, dob: "unknown", nationality: "unknown" })).toBe("review");
+    expect(matchStrength(exact2, { ...base, dob: "match", nationality: "unknown" })).toBe("strong");
+    expect(matchStrength(exact2, { ...base, dob: "unknown", nationality: "match" })).toBe("strong");
+    expect(matchStrength(exact2, { ...base, dob: "conflict", nationality: "match" })).toBeNull();
+    expect(matchStrength(exact2, { ...base, dob: "unknown", nationality: "conflict" })).toBe("review");
+    expect(matchStrength({ ...exact2, entryTokens: 3 }, { ...base, dob: "unknown", nationality: "unknown" })).toBe("strong");
+    expect(matchStrength({ ...exact2, entryTokens: 3, crossScript: true }, { ...base, dob: "unknown", nationality: "unknown" })).toBe("review");
+    expect(matchStrength({ ...exact2, entryCoverage: 0.85 }, { ...base, dob: "match", nationality: "unknown" })).toBe("strong");
+    expect(matchStrength({ ...exact2, entryCoverage: 0.7 }, { ...base, dob: "match", nationality: "unknown" })).toBeNull();
+    expect(matchStrength(exact2, { ...base, category: "pep", dob: "match", nationality: "match" })).toBe("review");
+  });
+  it("M1: the suppression key is list + listed name + screened name (stable across a list replace)", () => {
+    const a = { listCode: "l", entryName: "Zaid Qamar", matchedName: "Zayd", subjectKind: "person" as const, subjectName: "ZAID  qamar" };
+    expect(matchKey(a)).toBe(matchKey({ ...a, subjectName: "Zaid Qamar" }));
+    expect(matchKey(a)).not.toBe(matchKey({ ...a, listCode: "other" }));
   });
   it("PEP and high-risk country are flags; a country alone does not open a review", async () => {
     const pep = await localListProvider(lists).screen([{ userId: "u", kind: "person", name: "Huda Fictional", country: "SA" }]);

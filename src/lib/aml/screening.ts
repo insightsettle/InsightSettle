@@ -9,7 +9,7 @@
  *  - localListProvider: lists stored in aml_list_entries, uploaded by staff as CSV (audited).
  *  - externalVendorStub: placeholder for a future commercial screening vendor adapter; NOT CONNECTED, never reports clear.
  */
-import { nameSimilarity, normalizeName } from "./normalize";
+import { matchNames, normalizeName } from "./normalize";
 
 export const LIST_CATEGORIES = ["sanctions", "pep", "internal_watchlist", "high_risk_country"] as const;
 export type ListCategory = (typeof LIST_CATEGORIES)[number];
@@ -23,9 +23,12 @@ export type ListEntry = {
 export type SubjectKind = "person" | "business" | "authorised_person" | "payout_account";
 export type ScreeningSubject = { userId: string; kind: SubjectKind; name: string; country: string | null; nationality?: string | null; dateOfBirth?: string | null };
 
+export type MatchStrength = "strong" | "review";
 export type ScreeningMatch = {
   entryId: string; listCode: string; category: ListCategory; subjectKind: SubjectKind; subjectName: string;
-  matchedName: string; score: number; basis: "name" | "country"; reference: string | null;
+  /** The entry's main name (suppression key), and the name or alias that matched. */
+  entryName: string; matchedName: string; score: number; basis: "name" | "country"; reference: string | null;
+  strength?: MatchStrength; dob?: "match" | "conflict" | "unknown"; nationality?: "match" | "conflict" | "unknown";
 };
 
 export type ScreeningResult = "clear" | "potential_match" | "confirmed_match";
@@ -40,16 +43,44 @@ export interface ScreeningProvider {
   screen(subjects: ScreeningSubject[]): Promise<ScreeningOutcome>;
 }
 
+/** Review threshold: a weaker match creates an alert for staff review, without holding money. */
 export const DEFAULT_MATCH_THRESHOLD = 0.88;
+/** Hold threshold: a money hold needs at least this score AND every listed token present (see matchStrength). */
+export const DEFAULT_HOLD_THRESHOLD = 0.95;
+export const HOLD_TOKEN_MINIMUM = 0.9;
 
 function country2(c: string | null | undefined): string | null {
   const v = String(c ?? "").trim().toUpperCase();
   return /^[A-Z]{2}$/.test(v) ? v : null;
 }
 
-/** Matches subjects against stored lists. Name categories need a fuzzy score ≥ threshold; country entries flag only. */
-export function localListProvider(entries: readonly ListEntry[], opts: { threshold?: number } = {}): ScreeningProvider {
-  const threshold = opts.threshold ?? DEFAULT_MATCH_THRESHOLD;
+/**
+ * Strength of one name match.
+ *  strong (opens a case with a money hold; sanctions and internal watchlists only):
+ *    no contradicting date of birth or nationality, AND either
+ *    - score ≥ holdThreshold, every listed token ≥ HOLD_TOKEN_MINIMUM, and a corroborating identifier (same date of birth or
+ *      nationality) or a full same-script name of at least three tokens; or
+ *    - the same date of birth with score ≥ 0.85 and every listed token ≥ 0.8 (e.g. an Arabic spelling of a Latin entry).
+ *  review (alert only, no hold): any other match ≥ reviewThreshold with every listed token ≥ 0.8 and no contradicting DOB.
+ *  PEP matches are never "strong": a politically exposed person needs enhanced due diligence, not a freeze.
+ */
+export function matchStrength(m: { score: number; entryCoverage: number; entryTokens: number; crossScript: boolean }, ctx: {
+  category: ListCategory; dob: "match" | "conflict" | "unknown"; nationality: "match" | "conflict" | "unknown"; holdThreshold: number; reviewThreshold: number;
+}): MatchStrength | null {
+  if (ctx.dob === "conflict") return null;
+  const corroborated = ctx.dob === "match" || ctx.nationality === "match";
+  const strong = ctx.nationality !== "conflict" && (
+    (m.score >= ctx.holdThreshold && m.entryCoverage >= HOLD_TOKEN_MINIMUM && (corroborated || (m.entryTokens >= 3 && !m.crossScript)))
+    || (ctx.dob === "match" && m.score >= 0.85 && m.entryCoverage >= 0.8));
+  if (strong && ctx.category !== "pep") return "strong";
+  if (strong || (m.score >= ctx.reviewThreshold && m.entryCoverage >= 0.8)) return "review";
+  return null;
+}
+
+/** Matches subjects against stored lists. Name categories need a fuzzy score; country entries flag only. */
+export function localListProvider(entries: readonly ListEntry[], opts: { threshold?: number; holdThreshold?: number } = {}): ScreeningProvider {
+  const reviewThreshold = opts.threshold ?? DEFAULT_MATCH_THRESHOLD;
+  const holdThreshold = opts.holdThreshold ?? DEFAULT_HOLD_THRESHOLD;
   const active = entries.filter((e) => e.active);
   return {
     id: "local_list",
@@ -66,31 +97,42 @@ export function localListProvider(entries: readonly ListEntry[], opts: { thresho
             const c = country2(e.country);
             if (c && countries.has(c)) {
               highRiskCountry = true;
-              matches.push({ entryId: e.id, listCode: e.list_code, category: e.category, subjectKind: s.kind, subjectName: s.name, matchedName: e.name, score: 1, basis: "country", reference: e.reference });
+              matches.push({ entryId: e.id, listCode: e.list_code, category: e.category, subjectKind: s.kind, subjectName: s.name, entryName: e.name, matchedName: e.name, score: 1, basis: "country", reference: e.reference });
             }
             continue;
           }
-          let best = 0, bestName = e.name;
-          for (const n of [e.name, ...(e.aliases ?? [])]) {
-            const score = nameSimilarity(s.name, n);
-            if (score > best) { best = score; bestName = n; }
+          let bestMatch = matchNames(s.name, e.name), bestName = e.name;
+          for (const alias of e.aliases ?? []) {
+            const m = matchNames(s.name, alias);
+            if (m.score > bestMatch.score) { bestMatch = m; bestName = alias; }
           }
-          // Date of birth on both sides: a different date lowers the score, the same date raises it (people only).
-          if (s.kind !== "business" && s.dateOfBirth && e.date_of_birth) best = s.dateOfBirth.slice(0, 10) === e.date_of_birth.slice(0, 10) ? Math.min(1, best + 0.05) : best - 0.1;
-          if (best >= threshold) matches.push({ entryId: e.id, listCode: e.list_code, category: e.category, subjectKind: s.kind, subjectName: s.name, matchedName: bestName, score: Math.round(best * 1000) / 1000, basis: "name", reference: e.reference });
+          if (bestMatch.score < 0.7) continue;
+          const person = s.kind !== "business";
+          const dob = person && s.dateOfBirth && e.date_of_birth ? (s.dateOfBirth.slice(0, 10) === e.date_of_birth.slice(0, 10) ? "match" : "conflict") : "unknown";
+          const ec = country2(e.country);
+          const nationality = ec && countries.size ? (countries.has(ec) ? "match" : "conflict") : "unknown";
+          const strength = matchStrength(bestMatch, { category: e.category, dob, nationality, holdThreshold, reviewThreshold });
+          if (!strength) continue;
+          matches.push({ entryId: e.id, listCode: e.list_code, category: e.category, subjectKind: s.kind, subjectName: s.name, entryName: e.name, matchedName: bestName,
+            score: bestMatch.score, basis: "name", reference: e.reference, strength, dob, nationality });
         }
       }
-      const nameMatches = matches.filter((m) => m.basis === "name");
+      const strong = matches.filter((m) => m.strength === "strong");
       return {
         provider: "local_list", connected: true,
-        // Country flags feed the risk rating, monitoring and enhanced due diligence; only name matches need a review case.
-        result: nameMatches.length ? "potential_match" : "clear",
+        // Only strong matches need a review case with a money hold; review matches become alerts; countries are flags.
+        result: strong.length ? "potential_match" : "clear",
         matches: matches.sort((a, b) => b.score - a.score).slice(0, 50),
-        topScore: nameMatches.reduce((m, x) => Math.max(m, x.score), 0),
-        flags: { pep: nameMatches.some((m) => m.category === "pep"), highRiskCountry },
+        topScore: strong.reduce((m, x) => Math.max(m, x.score), 0),
+        flags: { pep: matches.some((m) => m.category === "pep"), highRiskCountry },
       };
     },
   };
+}
+
+/** Suppression key: the same listed person (list + normalised entry name) for the same screened name. Survives a list replace. */
+export function matchKey(m: Pick<ScreeningMatch, "listCode" | "entryName" | "matchedName" | "subjectKind" | "subjectName">): string {
+  return `${m.listCode}|${normalizeName(m.entryName ?? m.matchedName)}|${m.subjectKind}|${normalizeName(m.subjectName)}`;
 }
 
 /**

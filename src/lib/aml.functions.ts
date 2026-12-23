@@ -16,7 +16,8 @@ const NOT_INSTALLED = "The AML tables are not installed yet: database migrations
 async function amlStaff(context: any, capability: "read" | "finance" | "admin" = "read") {
   const { requireStaffAccess, staffLevelFor } = await import("./staff-auth.server");
   const db = (await requireStaffAccess(context, capability)) as any;
-  if (capability === "read" && (await staffLevelFor(context)) === "support") throw new Error("AML data is not available to the support level. · بيانات مكافحة غسل الأموال غير متاحة لمستوى الدعم.");
+  const { canReadAml } = await import("./aml/access");
+  if (capability === "read" && !canReadAml(await staffLevelFor(context))) throw new Error("AML data is not available to the support level. · بيانات مكافحة غسل الأموال غير متاحة لمستوى الدعم.");
   return db;
 }
 async function must<T = any>(p: PromiseLike<{ data: any; error: any }>): Promise<T> {
@@ -51,7 +52,7 @@ export const amlOverview = createServerFn({ method: "GET" }).middleware([require
     must<any[]>(db.from("aml_cases").select("status, holds_money, proposed_decision").limit(5000)),
     must<any[]>(db.from("party_risk_ratings").select("user_id, level, score, factors, edd_required, next_rescreen_at, last_screened_at").order("score", { ascending: false }).limit(2000)),
     must<any[]>(db.from("aml_list_entries").select("list_code, category").eq("active", true).limit(50000)),
-    must<any[]>(db.from("aml_list_uploads").select("id, list_code, file_name, row_count, replaced_count, uploaded_by, reason, created_at, sha256").order("created_at", { ascending: false }).limit(20)),
+    must<any[]>(db.from("aml_list_uploads").select("id, list_code, file_name, row_count, replaced_count, uploaded_by, reason, created_at, sha256, mode, status, decided_by").order("created_at", { ascending: false }).limit(30)),
     must<any[]>(db.from("finance_records").select("id, actor_id, kind, subject_id, payload, reason, created_at").in("kind", ["compliance_settings_proposal", "approval", "rejection"]).order("created_at", { ascending: false }).limit(500)),
   ]);
   const decided = new Set(proposals.filter((p) => p.kind !== "compliance_settings_proposal").map((p) => p.subject_id));
@@ -99,7 +100,7 @@ export const amlOpenCaseFromAlerts = createServerFn({ method: "POST" }).middlewa
     if (alerts.length !== data.alertIds.length || subjects.length !== 1) throw new Error("Choose open alerts of one party.");
     if (alerts.some((a) => a.status !== "open")) throw new Error("Only open alerts can be added to a case.");
     const existing = await must<any[]>(db.from("aml_cases").select("id").eq("subject_user_id", subjects[0]).eq("origin", "alert").neq("status", "closed").limit(1));
-    const caseId: string = existing[0]?.id ?? (await must<any[]>(db.from("aml_cases").insert({ subject_user_id: subjects[0], origin: "alert", title: data.title, opened_by: context.userId }).select("id")))[0].id;
+    const caseId: string = existing[0]?.id ?? String(await must(db.rpc("aml_case_create", { _actor: context.userId, _subject: subjects[0], _origin: "alert", _title: data.title })));
     await must(db.from("aml_alerts").update({ status: "in_case", case_id: caseId, updated_at: new Date().toISOString() }).in("id", data.alertIds).eq("status", "open"));
     await note(db, caseId, context.userId, "alert_linked", `Alerts added: ${alerts.map((a) => a.rule_code).join(", ")}`);
     return { caseId };
@@ -156,8 +157,7 @@ export const amlCaseAssign = createServerFn({ method: "POST" }).middleware([requ
   .inputValidator((i: unknown) => z.object({ caseId: uuid, assigneeId: uuid.nullable() }).parse(i))
   .handler(async ({ context, data }) => {
     const db = await amlStaff(context, "finance");
-    await must(db.from("aml_cases").update({ assignee_id: data.assigneeId, updated_at: new Date().toISOString() }).eq("id", data.caseId).neq("status", "closed"));
-    await note(db, data.caseId, context.userId, "assignment", data.assigneeId ? `Assigned to ${data.assigneeId}` : "Unassigned");
+    await must(db.rpc("aml_case_assign", { _actor: context.userId, _case: data.caseId, _assignee: data.assigneeId }));
     return { ok: true };
   });
 
@@ -167,7 +167,7 @@ export const amlCaseAddNote = createServerFn({ method: "POST" }).middleware([req
     const db = await amlStaff(context, "finance");
     if (data.kind === "evidence_link" && !data.url) throw new Error("An evidence link needs an https:// address.");
     await note(db, data.caseId, context.userId, data.kind, data.body, data.url ?? null);
-    await must(db.from("aml_cases").update({ updated_at: new Date().toISOString() }).eq("id", data.caseId));
+    await must(db.rpc("aml_case_touch", { _case: data.caseId }));
     return { ok: true };
   });
 
@@ -178,8 +178,7 @@ export const amlCaseSetStatus = createServerFn({ method: "POST" }).middleware([r
     const c = await must<any>(db.from("aml_cases").select("status").eq("id", data.caseId).maybeSingle());
     if (!c) throw new Error("AML case not found.");
     if (!canMoveStatus(c.status, data.status)) throw new Error("Closing a case needs a four-eyes decision; a closed case cannot be reopened.");
-    await must(db.from("aml_cases").update({ status: data.status, updated_at: new Date().toISOString() }).eq("id", data.caseId));
-    await note(db, data.caseId, context.userId, "status_change", `${c.status} → ${data.status}: ${data.reason}`);
+    await must(db.rpc("aml_case_set_status", { _actor: context.userId, _case: data.caseId, _status: data.status, _reason: data.reason }));
     return { ok: true };
   });
 
@@ -187,9 +186,9 @@ export const amlCaseCreateManual = createServerFn({ method: "POST" }).middleware
   .inputValidator((i: unknown) => z.object({ userId: uuid, title: z.string().trim().min(3).max(300), reason: z.string().trim().min(10).max(2000) }).parse(i))
   .handler(async ({ context, data }) => {
     const db = await amlStaff(context, "finance");
-    const [c] = await must<any[]>(db.from("aml_cases").insert({ subject_user_id: data.userId, origin: "manual", title: data.title, opened_by: context.userId }).select("id"));
-    await note(db, c.id, context.userId, "note", data.reason);
-    return { caseId: c.id as string };
+    const caseId = String(await must(db.rpc("aml_case_create", { _actor: context.userId, _subject: data.userId, _origin: "manual", _title: data.title })));
+    await note(db, caseId, context.userId, "note", data.reason);
+    return { caseId };
   });
 
 /** Four-eyes step 1: propose a decision with a reason. */
@@ -197,8 +196,9 @@ export const amlCasePropose = createServerFn({ method: "POST" }).middleware([req
   .inputValidator((i: unknown) => z.object({ caseId: uuid, decision: z.enum(CASE_DECISIONS), reason: z.string().trim().min(10).max(2000) }).parse(i))
   .handler(async ({ context, data }) => {
     const db = await amlStaff(context, "finance");
-    const c = await must<CaseRow | null>(db.from("aml_cases").select("id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposal_version").eq("id", data.caseId).maybeSingle());
+    const c = await must<CaseRow | null>(db.from("aml_cases").select("id, subject_user_id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposal_version").eq("id", data.caseId).maybeSingle());
     if (!c) throw new Error("AML case not found.");
+    if ((c as any).subject_user_id === context.userId) throw new Error("You cannot decide a case about yourself.");
     const step = caseDecisionStep({ actorId: context.userId, decision: data.decision, c });
     if (step.kind !== "propose") throw new Error(step.kind === "refuse" ? step.message : "A decision is already proposed.");
     const { assertEstablishedProposer } = await import("./approver-independence.server");
@@ -212,8 +212,9 @@ export const amlCaseDecide = createServerFn({ method: "POST" }).middleware([requ
   .inputValidator((i: unknown) => z.object({ caseId: uuid, version: z.number().int().min(1), approve: z.boolean(), note: z.string().trim().min(3).max(2000) }).parse(i))
   .handler(async ({ context, data }) => {
     const db = await amlStaff(context, "finance");
-    const c = await must<any>(db.from("aml_cases").select("id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposed_at, proposal_version").eq("id", data.caseId).maybeSingle());
+    const c = await must<any>(db.from("aml_cases").select("id, subject_user_id, status, origin, holds_money, decision, proposed_decision, proposed_by, proposed_at, proposal_version").eq("id", data.caseId).maybeSingle());
     if (!c) throw new Error("AML case not found.");
+    if (c.subject_user_id === context.userId) throw new Error("You cannot decide a case about yourself.");
     if (data.approve) {
       const step = caseDecisionStep({ actorId: context.userId, decision: c.proposed_decision, c, version: data.version });
       if (step.kind !== "approve") throw new Error(step.kind === "refuse" ? step.message : "Nothing to approve.");
@@ -274,7 +275,10 @@ export const amlListEntries = createServerFn({ method: "GET" }).middleware([requ
     return await must<any[]>(q);
   });
 
-/** Admin: upload a list as CSV (template header). Replace deactivates the list's previous entries (never deletes them). Audited. */
+/**
+ * Admin: list changes, each one atomic in the database (aml_list_stage). Append applies at once (audited). Replace and
+ * deactivate are proposals: a second admin applies them with amlListDecide (maker-checker). Entries are never deleted.
+ */
 export const amlUploadList = createServerFn({ method: "POST" }).middleware([requireSupabaseAuth])
   .inputValidator((i: unknown) => z.object({ listCode: z.string().regex(/^[a-z0-9_]{2,40}$/), fileName: z.string().trim().min(1).max(200), csv: z.string().min(1).max(2_100_000), replace: z.boolean(), reason: z.string().trim().min(3).max(1000) }).parse(i))
   .handler(async ({ context, data }) => {
@@ -282,17 +286,27 @@ export const amlUploadList = createServerFn({ method: "POST" }).middleware([requ
     const [{ parseListCsv }, { normalizeName }, { createHash }] = await Promise.all([import("./aml/screening"), import("./aml/normalize"), import("node:crypto")]);
     const rows = parseListCsv(data.csv);
     const sha256 = createHash("sha256").update(data.csv).digest("hex");
-    let replaced = 0;
-    if (data.replace) {
-      const old = await must<{ id: string }[]>(db.from("aml_list_entries").update({ active: false, deactivated_at: new Date().toISOString() }).eq("list_code", data.listCode).eq("active", true).select("id"));
-      replaced = old.length;
-    }
-    const [upload] = await must<any[]>(db.from("aml_list_uploads").insert({ list_code: data.listCode, file_name: data.fileName, sha256, row_count: rows.length, replaced_count: replaced, uploaded_by: context.userId, reason: data.reason }).select("id"));
-    for (let i = 0; i < rows.length; i += 500) {
-      await must(db.from("aml_list_entries").insert(rows.slice(i, i + 500).map((r) => ({ ...r, list_code: data.listCode, name_normalized: normalizeName(r.name), upload_id: upload.id }))));
-    }
-    await must(db.from("audit_logs").insert({ user_id: context.userId, action: "AML_LIST_UPLOAD", entity: "aml_list_uploads", entity_id: upload.id, new_value: { list_code: data.listCode, file_name: data.fileName, rows: rows.length, replaced, sha256, reason: data.reason }, created_at: new Date().toISOString() }));
-    return { uploadId: upload.id as string, rows: rows.length, replaced };
+    const uploadId = String(await must(db.rpc("aml_list_stage", {
+      _actor: context.userId, _list_code: data.listCode, _file_name: data.fileName, _sha256: sha256, _reason: data.reason, _mode: data.replace ? "replace" : "append",
+      _rows: rows.map((r) => ({ ...r, name_normalized: normalizeName(r.name) })),
+    })));
+    return { uploadId, rows: rows.length, pendingApproval: data.replace };
+  });
+
+export const amlListDeactivate = createServerFn({ method: "POST" }).middleware([requireSupabaseAuth])
+  .inputValidator((i: unknown) => z.object({ listCode: z.string().regex(/^[a-z0-9_]{2,40}$/), reason: z.string().trim().min(10).max(1000) }).parse(i))
+  .handler(async ({ context, data }) => {
+    const db = await amlStaff(context, "admin");
+    const { createHash } = await import("node:crypto");
+    const id = await must(db.rpc("aml_list_stage", { _actor: context.userId, _list_code: data.listCode, _file_name: "(deactivate list)", _sha256: createHash("sha256").update(`deactivate:${data.listCode}`).digest("hex"), _reason: data.reason, _mode: "deactivate", _rows: [] }));
+    return { uploadId: String(id) };
+  });
+
+export const amlListDecide = createServerFn({ method: "POST" }).middleware([requireSupabaseAuth])
+  .inputValidator((i: unknown) => z.object({ uploadId: uuid, approve: z.boolean(), note: z.string().trim().min(3).max(1000) }).parse(i))
+  .handler(async ({ context, data }) => {
+    const db = await amlStaff(context, "admin");
+    return await must(db.rpc("aml_list_decide", { _actor: context.userId, _upload: data.uploadId, _approve: data.approve, _note: data.note }));
   });
 
 // ── Compliance settings (thresholds, release step-up, retention): approved finance proposals only ────────────────────
