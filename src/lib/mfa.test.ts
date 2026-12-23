@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: { privileged: true } }));
 
 import {
-  aalFromClaims, cleanTotpCode, customerMfaState, customerStepUpRequired, MFA_REQUIRED_MESSAGE, mfaResetStep, releaseNeedsMfa, staffMfaState,
+  aalFromClaims, cleanTotpCode, customerMfaState, customerStepUpRequired, MFA_REQUIRED_MESSAGE, mfaResetStep, releaseNeedsMfa, staffMfaRequiredFromEnv, staffMfaState, staffSessionAllowed,
 } from "./mfa";
 import { isStaffWithMfa, requireStaffAccess } from "./staff-auth.server";
 
@@ -71,13 +71,39 @@ describe("customer extra protection (optional)", () => {
   });
 });
 
-describe("staff factor reset (lost phone) is four-eyes", () => {
+describe("factor reset (lost phone) is four-eyes and works with two admins", () => {
   const A = "a", B = "b", T = "t";
-  it("nobody resets their own; the proposer cannot approve; a second admin can", () => {
-    expect(mfaResetStep({ actorId: T, targetId: T, request: null }).kind).toBe("refuse");
+  it("anyone may propose (including for themselves); only someone who is neither proposer nor target approves", () => {
+    expect(mfaResetStep({ actorId: T, targetId: T, request: null }).kind).toBe("propose");
     expect(mfaResetStep({ actorId: A, targetId: T, request: null }).kind).toBe("propose");
     expect(mfaResetStep({ actorId: A, targetId: T, request: { status: "proposed", proposed_by: A } }).kind).toBe("refuse");
+    expect(mfaResetStep({ actorId: T, targetId: T, request: { status: "proposed", proposed_by: A } }).kind).toBe("refuse");
     expect(mfaResetStep({ actorId: B, targetId: T, request: { status: "proposed", proposed_by: A } }).kind).toBe("approve");
+    // Two admins: B lost the phone and asks for their own reset; A approves.
+    expect(mfaResetStep({ actorId: A, targetId: B, request: { status: "proposed", proposed_by: B } }).kind).toBe("approve");
     expect(mfaResetStep({ actorId: B, targetId: T, request: { status: "approved", proposed_by: A } }).kind).toBe("refuse");
+  });
+  it("break-glass: only STAFF_MFA_REQUIRED=off turns the server requirement off", () => {
+    expect(staffMfaRequiredFromEnv(undefined)).toBe(true);
+    expect(staffMfaRequiredFromEnv("")).toBe(true);
+    expect(staffMfaRequiredFromEnv("false")).toBe(true);
+    expect(staffMfaRequiredFromEnv(" OFF ")).toBe(false);
+    expect(staffSessionAllowed("aal1", false)).toBe(true);
+    expect(staffSessionAllowed("aal1", true)).toBe(false);
+    expect(staffMfaState({ isStaff: true, aal: "aal1", hasVerifiedFactor: false, required: false })).toBe("ok");
+  });
+});
+
+describe("break-glass in the staff guard", () => {
+  it("with STAFF_MFA_REQUIRED=off an aal1 staff session passes (logged); without it, it is refused", async () => {
+    const prev = process.env["STAFF_MFA_REQUIRED"];
+    try {
+      process.env["STAFF_MFA_REQUIRED"] = "off";
+      await expect(requireStaffAccess(ctx(["admin", "staff"], "aal1"), "admin")).resolves.toEqual({ privileged: true });
+      delete process.env["STAFF_MFA_REQUIRED"];
+      await expect(requireStaffAccess(ctx(["admin", "staff"], "aal1"), "admin")).rejects.toThrow(/Two-step/);
+    } finally {
+      if (prev === undefined) delete process.env["STAFF_MFA_REQUIRED"]; else process.env["STAFF_MFA_REQUIRED"] = prev;
+    }
   });
 });

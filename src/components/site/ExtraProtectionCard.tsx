@@ -13,7 +13,8 @@ type Enrolment = { factorId: string; qr: string; secret: string };
 
 /**
  * Customer "extra protection": optional two-step verification with an authenticator app (Supabase Auth MFA, TOTP).
- * Turning it on asks for the code at every sign-in. Turning it off needs a fresh code (an aal2 session).
+ * When on: the app asks for the code after sign-in; funding, card checkout and releases need an aal2 session (server).
+ * Turning it off needs a fresh code (an aal2 session).
  */
 export function ExtraProtectionCard() {
   const { text } = useLocale();
@@ -71,8 +72,8 @@ export function ExtraProtectionCard() {
             <h2 className="font-bold">{text("Extra protection (two-step verification)", "حماية إضافية (التحقق بخطوتين)")}</h2>
             <p className="mt-2 text-xs leading-6 text-muted-foreground">
               {text(
-                "Optional. After your password, Insight also asks for a 6-digit code from an authenticator app on your phone. Someone who learns your password still cannot open your account, fund or release a deal.",
-                "اختيارية. بعد كلمة المرور يطلب إنسايت أيضًا رمزًا من 6 أرقام من تطبيق مصادقة على هاتفك. حتى لو عرف شخص كلمة مرورك فلن يستطيع فتح حسابك أو تمويل صفقة أو الإفراج عنها.",
+                "Optional. When it is on, the app asks for a 6-digit code from an authenticator app on your phone after your password, and Insight refuses funding, card payments and releases from a session without that code. Someone who only knows your password cannot move money in your deals.",
+                "اختيارية. عند تفعيلها يطلب التطبيق بعد كلمة المرور رمزًا من 6 أرقام من تطبيق مصادقة على هاتفك، ويرفض إنسايت التمويل والدفع بالبطاقة والإفراج من أي جلسة بدون هذا الرمز. من يعرف كلمة مرورك فقط لا يستطيع تحريك أموال صفقاتك.",
               )}
             </p>
             {state.isLoading && <p className="mt-3 text-sm text-muted-foreground">{text("Checking…", "جارٍ التحقق…")}</p>}

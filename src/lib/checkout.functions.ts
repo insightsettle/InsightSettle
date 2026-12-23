@@ -7,6 +7,8 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 export type CheckoutSession =
   | { mode: "simulated" }
   | { mode: "unavailable" }
+  /** Two-step needed (extra protection) or a compliance review: no payment can be started; the message says why. */
+  | { mode: "paused"; message: string }
   | {
       mode: "card_form"; publishableKey: string; amountMinor: number; currency: "SAR"; description: string;
       metadata: Record<string, string>; networks: string[]; returnPath: string;
@@ -23,6 +25,15 @@ export const getCheckoutSession = createServerFn({ method: "POST" })
     if (!deal || deal.buyer_id !== context.userId) throw new Error("Only the buyer can pay for this deal.");
     const { data: q } = await admin.from("fx_quotes").select("id, total, target_currency, expires_at, used_at, breakdown").eq("id", data.quoteId).eq("deal_id", deal.id).maybeSingle();
     if (!q || q.used_at || new Date(q.expires_at).getTime() <= Date.now()) throw new Error("Your exchange rate has expired. Please request a new quote.");
+    // Before any card payment is created: the buyer's two-step (extra protection) and the AML money hold. Otherwise a held
+    // party could still pay by card and the paid funds would wait for review outside the escrow flow.
+    const { customerMoneyStepUp } = await import("@/lib/mfa.server");
+    const stepUp = await customerMoneyStepUp(admin, context, "funding", 0);
+    if (stepUp) return { mode: "paused", message: stepUp };
+    const { data: parties } = await admin.from("deals").select("seller_id").eq("id", deal.id).maybeSingle();
+    const { amlMoneyGate } = await import("@/lib/aml.server");
+    const gate = await amlMoneyGate(admin, { userIds: [deal.buyer_id, parties?.seller_id], step: "funding", screenIfNever: [deal.buyer_id, parties?.seller_id].filter(Boolean), actorId: context.userId });
+    if (!gate.ok) return { mode: "paused", message: gate.message };
     const { externalCheckoutFor, readMoyasarKeys } = await import("@/lib/finance/moyasar.server");
     const external = await externalCheckoutFor(admin, deal.id, q.id);
     if (external.blocked) return { mode: "unavailable" };

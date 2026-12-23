@@ -3,13 +3,20 @@
  * Reads need any staff level; writes name the capability they need (support, finance or admin).
  * Every staff function also needs a two-step verified session (JWT aal = aal2): see src/lib/mfa.ts.
  */
-import { aalFromClaims, MFA_REQUIRED_MESSAGE, staffSessionAllowed } from "@/lib/mfa";
+import { aalFromClaims, MFA_REQUIRED_MESSAGE, staffMfaRequiredFromEnv, staffSessionAllowed } from "@/lib/mfa";
 import { CAPABILITY_DENIED, levelAllows, levelFromRoles, STAFF_ROLE_NAMES, type StaffCapability, type StaffLevel } from "@/lib/staff-levels";
 
 
 export const STAFF_ROLES = ["admin", "staff"] as const;
 
 type StaffCtx = { supabase: any; userId: string; claims?: any };
+
+/** Staff two-step requirement; only the break-glass secret STAFF_MFA_REQUIRED=off turns it off. */
+export function staffMfaRequired(): boolean {
+  const required = staffMfaRequiredFromEnv(process.env["STAFF_MFA_REQUIRED"]);
+  if (!required) console.warn("BREAK-GLASS: STAFF_MFA_REQUIRED=off, staff two-step is not enforced by server functions");
+  return required;
+}
 
 /**
  * True when the signed-in user holds a staff role. Role only: the console uses it to decide whether to show the
@@ -26,7 +33,7 @@ export async function isStaffUser(ctx: StaffCtx): Promise<boolean> {
 
 /** Staff role AND a two-step verified (aal2) session. For staff read paths that do not need the privileged client. */
 export async function isStaffWithMfa(ctx: StaffCtx): Promise<boolean> {
-  if (!staffSessionAllowed(aalFromClaims(ctx.claims))) return false;
+  if (!staffSessionAllowed(aalFromClaims(ctx.claims), staffMfaRequired())) return false;
   return isStaffUser(ctx);
 }
 
@@ -45,7 +52,7 @@ export async function staffLevelFor(ctx: StaffCtx): Promise<StaffLevel | null> {
 export async function requireStaffAccess(ctx: StaffCtx, capability: StaffCapability = "read") {
   if (!(await isStaffUser(ctx))) throw new Error("Forbidden");
   // SEC-1: staff work needs two-step verification. Checked on the server from the verified JWT, never from the browser.
-  if (!staffSessionAllowed(aalFromClaims(ctx.claims))) throw new Error(MFA_REQUIRED_MESSAGE);
+  if (!staffSessionAllowed(aalFromClaims(ctx.claims), staffMfaRequired())) throw new Error(MFA_REQUIRED_MESSAGE);
   if (capability !== "read") {
     const level = await staffLevelFor(ctx);
     if (!levelAllows(level, capability)) throw new Error(CAPABILITY_DENIED[capability]);

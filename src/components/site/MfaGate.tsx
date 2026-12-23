@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { ShieldCheck } from "@/components/icons";
@@ -8,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
 import { useLocale } from "@/lib/locale";
 import { cleanTotpCode, customerMfaState, staffMfaState, type Aal } from "@/lib/mfa";
+import { requestOwnMfaReset } from "@/lib/security.functions";
 
 type Phase = "loading" | "ok" | "enroll" | "verify" | "error";
 
@@ -16,7 +18,7 @@ type Phase = "loading" | "ok" | "enroll" | "verify" | "error";
  * ONLY this enrolment screen; with a factor but a one-step session, only the code screen. The server guard refuses
  * every staff function without an aal2 session regardless of what this screen does.
  */
-export function MfaGate({ children, audience = "staff" }: { children: ReactNode; audience?: "staff" | "customer" }) {
+export function MfaGate({ children, audience = "staff", required = true }: { children: ReactNode; audience?: "staff" | "customer"; required?: boolean }) {
   const { text } = useLocale();
   const queryClient = useQueryClient();
   const [phase, setPhase] = useState<Phase>("loading");
@@ -26,18 +28,29 @@ export function MfaGate({ children, audience = "staff" }: { children: ReactNode;
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [lostReason, setLostReason] = useState("");
+  const [lostSent, setLostSent] = useState(false);
+  const requestReset = useServerFn(requestOwnMfaReset);
 
   useEffect(() => {
     let cancelled = false;
+    setPhase("loading"); setError(null);
     (async () => {
       const { data: aal, error: aalError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-      if (aalError) { if (!cancelled) { setError(aalError.message); setPhase("error"); } return; }
+      const fail = (message: string) => {
+        if (cancelled) return;
+        // Customers get one automatic retry before the app opens anyway (see below).
+        if (audience === "customer" && attempt === 0) { setAttempt(1); return; }
+        setError(message); setPhase("error");
+      };
+      if (aalError) return fail(aalError.message);
       const { data: factors, error: listError } = await supabase.auth.mfa.listFactors();
-      if (listError) { if (!cancelled) { setError(listError.message); setPhase("error"); } return; }
+      if (listError) return fail(listError.message);
       const verified = factors?.totp?.find((f) => f.status === "verified") ?? null;
       const level = (aal?.currentLevel ?? "aal1") as Aal;
       // Customers: optional. Only someone who turned extra protection on is asked for the code; nobody is enrolled here.
-      const state = audience === "customer" ? customerMfaState({ aal: level, hasVerifiedFactor: !!verified }) : staffMfaState({ isStaff: true, aal: level, hasVerifiedFactor: !!verified });
+      const state = audience === "customer" ? customerMfaState({ aal: level, hasVerifiedFactor: !!verified }) : staffMfaState({ isStaff: true, aal: level, hasVerifiedFactor: !!verified, required });
       if (cancelled) return;
       if (state === "ok") return setPhase("ok");
       if (state === "verify" && verified) { setFactorId(verified.id); return setPhase("verify"); }
@@ -52,9 +65,12 @@ export function MfaGate({ children, audience = "staff" }: { children: ReactNode;
       setPhase("enroll");
     })();
     return () => { cancelled = true; };
-  }, [audience]);
+  }, [audience, required, attempt]);
 
   if (phase === "ok") return <>{children}</>;
+  // Customers: a failed lookup must not block every page. The app opens (after one automatic retry); money steps are
+  // still refused by the server without the code when extra protection is on.
+  if (phase === "error" && audience === "customer") return attempt === 0 ? null : <>{children}</>;
   // Customers without extra protection should not see a security screen flash while this is checked.
   if (phase === "loading" && audience === "customer") return null;
 
@@ -98,12 +114,20 @@ export function MfaGate({ children, audience = "staff" }: { children: ReactNode;
             </form>
           )}
           {error && <p className="mt-3 text-sm text-destructive" role="alert">{error}</p>}
+          {phase === "error" && <Button className="mt-3" variant="outline" onClick={() => setAttempt((n) => n + 1)}>{text("Try again", "حاول مرة أخرى")}</Button>}
+          {audience === "staff" && phase === "verify" && (lostSent
+            ? <p className="mt-4 text-xs text-primary">{text("Request sent. An admin will confirm who you are (phone or video) before approving it.", "أُرسل الطلب. سيتأكد مدير من هويتك (هاتفيًا أو بالفيديو) قبل الموافقة.")}</p>
+            : <details className="mt-4 text-start text-xs"><summary className="cursor-pointer">{text("I lost my authenticator", "فقدت تطبيق المصادقة")}</summary>
+              <form className="mt-2 flex gap-2" onSubmit={async (e) => { e.preventDefault(); setError(null); try { await requestReset({ data: { reason: lostReason } }); setLostSent(true); } catch (err) { setError(err instanceof Error ? err.message : String(err)); } }}>
+                <Input value={lostReason} onChange={(e) => setLostReason(e.target.value)} placeholder={text("What happened (10+ characters)", "ماذا حدث (10 أحرف أو أكثر)")} />
+                <Button type="submit" size="sm" variant="outline" disabled={lostReason.trim().length < 10}>{text("Ask for a reset", "طلب إعادة الضبط")}</Button>
+              </form></details>)}
           {audience === "customer" ? <p className="mt-5 text-xs text-muted-foreground">
             {text("Lost your phone? Contact Insight support. We confirm your identity before removing the extra protection.", "فقدت هاتفك؟ تواصل مع دعم إنسايت. نتحقق من هويتك قبل إزالة الحماية الإضافية.")}
           </p> : <p className="mt-5 text-xs text-muted-foreground">
             {text(
-              "Lost your phone? Ask an admin to start a two-step reset in the console (Security). A second admin must approve it, and the reset is recorded.",
-              "فقدت هاتفك؟ اطلب من مدير بدء إعادة ضبط التحقق بخطوتين من لوحة التحكم (الأمان). يجب أن يوافق مدير ثانٍ، وتُسجَّل العملية.",
+              "Lost your phone? Use \"I lost my authenticator\" on the code screen, or ask an admin. Another admin approves the reset after confirming who you are, and it is recorded.",
+              "فقدت هاتفك؟ استخدم «فقدت تطبيق المصادقة» في شاشة الرمز، أو اطلب من مدير. يوافق مدير آخر على إعادة الضبط بعد التأكد من هويتك، وتُسجَّل العملية.",
             )}
           </p>}
         </CardContent>

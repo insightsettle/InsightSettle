@@ -79,7 +79,7 @@ function AdminLayout() {
   // SEC-1 restored: staff need two-step verification (authenticator app). Without a factor the console shows only the
   // enrolment screen; the server guard (requireStaffAccess) refuses every staff function without an aal2 session.
   return (
-    <MfaGate>
+    <MfaGate required={access.data.mfaRequired !== false}>
       <ConsoleShell
         title="Operations, revenue and controls"
         subtitle="Staff view of every member, deal, fee, currency rate, and dispute."
